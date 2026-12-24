@@ -51,11 +51,13 @@ featureFlow:
 
 优先级：workflow 入参 > 项目默认值 > 内置默认（maxRounds=2、ui=false、无门禁）。JSON 非法直接报错。
 
+**安全限制**：项目级文件只对 `~/.pi/agent/trust.json` 里登记为信任的路径生效（未信任仓库不读 `.pi/expert-workflows.json`，也不允许 `.pi/agents/*.md` 覆盖全局 bot）。原因：`verifyCommand` 会在宿主上执行 shell，bot markdown 会进子 agent 的 system prompt。
+
 ## agent bot 绑定
 
 `agentBot: "<name>"` 选项由 `agentBot` 准备钩子处理（`extensions/expert-workflows/index.js`）：
 
-- 查找顺序：`<project>/.pi/agents/<name>.md` → `~/.pi/agent/agents/<name>.md`
+- 查找顺序：`<project>/.pi/agents/<name>.md`（仅已信任项目）→ `~/.pi/agent/agents/<name>.md`
 - 正文追加进子 agent 的 `systemPromptAppend`（角色与工作方法）
 - frontmatter `tools:` 作为工具白名单（调用方未显式传 `tools` / `excludeTools` 时才生效）
 - 找不到 bot 文件直接报错，不静默降级

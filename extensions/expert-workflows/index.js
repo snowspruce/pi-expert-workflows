@@ -11,14 +11,15 @@
  * bot 文件查找顺序：项目 .pi/agents/<name>.md → 全局 <agentDir>/agents/<name>.md。
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.2.0";
+export const WORKFLOW_VERSION = "0.3.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -28,12 +29,44 @@ export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
 
 const BOT_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 
+const defaultAgentDir = () =>
+  process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
 /**
- * 项目级默认值：<cwd>/.pi/expert-workflows.json
+ * 项目是否已被 Pi 信任：只信 ~/.pi/agent/trust.json 里登记为 true 的路径前缀。
+ * 未信任仓库里的 .pi/expert-workflows.json / .pi/agents/*.md 一律不读：
+ * verifyCommand 会在宿主上执行 shell，bot markdown 会进 review 的 system prompt。
+ */
+export function isProjectTrusted(cwd, agentDir = defaultAgentDir()) {
+  if (!cwd) return false;
+  let candidate = cwd;
+  try {
+    candidate = realpathSync(cwd);
+  } catch {
+    // 路径不存在时按原串比较
+  }
+  let trust;
+  try {
+    trust = JSON.parse(readFileSync(join(agentDir, "trust.json"), "utf8"));
+  } catch {
+    return false;
+  }
+  if (!trust || typeof trust !== "object") return false;
+  return Object.entries(trust).some(([path, value]) => {
+    if (value !== true || typeof path !== "string" || !path) return false;
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    return candidate === path || candidate.startsWith(prefix);
+  });
+}
+
+/**
+ * 项目级默认值：<cwd>/.pi/expert-workflows.json（仅已信任项目生效）
  * 支持 verifyCommand / maxRounds / ui；显式入参覆盖它。
  */
-export function readProjectDefaults(cwd) {
+export function readProjectDefaults(cwd, options = {}) {
   if (!cwd) return {};
+  const trusted = options.trusted ?? isProjectTrusted(cwd, options.agentDir);
+  if (!trusted) return {};
   const file = join(cwd, ".pi", "expert-workflows.json");
   if (!existsSync(file)) return {};
   let raw;
@@ -70,11 +103,13 @@ export function parseBotMarkdown(text) {
   return { body, tools };
 }
 
-/** 查找 bot 文件；项目级优先于全局。 */
+/** 查找 bot 文件；项目级优先于全局（仅已信任项目才允许项目级覆盖）。 */
 export function resolveBotFile(name, context) {
   const dirs = [];
-  for (const root of [context.projectCwd, context.cwd]) {
-    if (root) dirs.push(join(root, ".pi", "agents"));
+  if (context.projectTrusted === true) {
+    for (const root of [context.projectCwd, context.cwd]) {
+      if (root) dirs.push(join(root, ".pi", "agents"));
+    }
   }
   if (context.agentDir) dirs.push(join(context.agentDir, "agents"));
   for (const dir of [...new Set(dirs)]) {

