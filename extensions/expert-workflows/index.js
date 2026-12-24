@@ -23,6 +23,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -31,7 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { registerWorkflowExtension } from "pi-extensible-workflows";
@@ -118,11 +119,13 @@ export function parseBotMarkdown(text) {
   const frontmatter = match ? match[1] : "";
   const body = (match ? text.slice(match[0].length) : text).trim();
   let tools = [];
+  let hasTools = false;
   const lines = frontmatter.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const parsed = /^tools:\s*(.*)$/.exec(lines[i].trim());
     if (!parsed) continue;
-    const inline = parsed[1].trim();
+    hasTools = true;
+    const inline = parsed[1].replace(/#.*$/, "").trim();
     if (inline.startsWith("[")) {
       // YAML flow：tools: [read, bash]
       tools = inline
@@ -136,16 +139,18 @@ export function parseBotMarkdown(text) {
         .map((item) => item.trim())
         .filter(Boolean);
     } else {
-      // YAML block list：tools: 换行 + "- item" 列表
+      // YAML block list：tools: 换行 + "- item" 列表（跳过空行与注释，允许行尾 # 注释）
       tools = [];
       for (let j = i + 1; j < lines.length; j += 1) {
-        const item = /^\s*-\s*(\S+)\s*$/.exec(lines[j]);
+        const rawLine = lines[j];
+        if (rawLine.trim() === "" || rawLine.trim().startsWith("#")) continue;
+        const item = /^\s*-\s*(\S+)\s*(?:#.*)?$/.exec(rawLine);
         if (!item) break;
         tools.push(item[1].replace(/^["']|["']$/g, ""));
       }
     }
   }
-  return { body, tools };
+  return { body, tools, hasTools };
 }
 
 /** 查找 bot 文件；项目级优先于全局（仅已信任项目才允许项目级覆盖）。 */
@@ -178,19 +183,17 @@ export function prepareAgentBot(configuration, context) {
       `Unknown agentBot "${bot}": no ${bot}.md under .pi/agents or ${join(context.agentDir ?? "<agentDir>", "agents")}`,
     );
   }
-  const { body, tools } = parseBotMarkdown(readFileSync(file, "utf8"));
+  const { body, tools, hasTools } = parseBotMarkdown(readFileSync(file, "utf8"));
   if (body) {
     configuration.systemPromptAppend = configuration.systemPromptAppend
       ? `${configuration.systemPromptAppend}\n\n${body}`
       : body;
   }
   // bot 声明的工具集是它的默认权限边界；调用方显式指定的工具/排除项优先。
-  if (
-    tools.length > 0 &&
-    context.options.tools === undefined &&
-    context.options.excludeTools === undefined
-  ) {
-    configuration.tools = ["!*", ...tools];
+  // 声明了 tools: 但解析为空 → fail-closed（不给工具），不能静默变成「全部工具」。
+  if (context.options.tools === undefined && context.options.excludeTools === undefined) {
+    if (tools.length > 0) configuration.tools = ["!*", ...tools];
+    else if (hasTools) configuration.tools = ["!*"];
   }
 }
 
@@ -207,6 +210,8 @@ function clip(value, limit = 4000) {
 const TEST_PATH = new RegExp(
   [
     "(^|/)(tests?|__tests__)(/|$)",
+    "^specs?/",
+    "(^|/)spec/(spec_helper|rails_helper|support/|factories/)",
     "\\.(test|spec)\\.[cm]?[jt]sx?$",
     "(^|/)test_[^/]+\\.py$",
     "_test\\.py$",
@@ -222,15 +227,54 @@ export const isTestPath = (path) => TEST_PATH.test(path);
 /** 控制“测试怎么跑/审查怎么审”的配置文件：fixFlow 下不得被实现节点改动。 */
 const CONTROL_PATH = new RegExp(
   [
-    "(^|/)(package\\.json|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|conftest\\.py|pytest\\.ini|tox\\.ini)$",
+    // 根级包/锁文件（子包 package.json 在 monorepo 里很常见，不一律当控制文件）
+    "^(package\\.json|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb|Gemfile|Gemfile\\.lock|go\\.mod|go\\.sum)$",
+    "(^|/)(conftest\\.py|pytest\\.ini|tox\\.ini|pyproject\\.toml|setup\\.cfg)$",
     "(^|/)(jest|vitest|karma|playwright|mocha|ava)\\.config\\.[cm]?[jt]s$",
     "(^|/)\\.mocharc\\.[a-z]+$",
+    "(^|/)\\.gitignore$",
   ].join("|"),
 );
 export const isControlPath = (path) => CONTROL_PATH.test(path);
 
 /** 项目级 workflow 配置与项目级 bot 定义：任何流程内都不得被改动（防止自己改审查提示词）。 */
 export const isWorkflowConfigPath = (path) => /(^|\/)\.pi\/(agents\/.*|expert-workflows\.json)$/.test(path);
+
+/** 直接扫盘（不经过 git）算 `.pi` workflow 配置哈希：gitignore 忽略 .pi/ 也绕不过锁定。 */
+export function hashWorkflowConfigs(cwd) {
+  const out = new Map();
+  const add = (rel) => {
+    try {
+      out.set(rel, createHash("sha256").update(readFileSync(join(cwd, rel))).digest("hex"));
+    } catch {
+      // 不存在/不可读：不记
+    }
+  };
+  add(".pi/expert-workflows.json");
+  const walk = (dir, prefix) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel);
+      else if (entry.isFile()) add(`.pi/agents/${rel}`);
+    }
+  };
+  walk(join(cwd, ".pi", "agents"), "");
+  return out;
+}
+
+/** 对比前后两份 workflow 配置哈希，返回被改动/新增/删除的相对路径。 */
+export function diffWorkflowConfigs(before, after) {
+  const touched = [];
+  for (const [rel, hash] of after) if (before.get(rel) !== hash) touched.push(rel);
+  for (const rel of before.keys()) if (!after.has(rel) && !touched.includes(rel)) touched.push(rel);
+  return touched;
+}
 
 /** 列出仓库文件（tracked + untracked，排除 gitignore）；不是 git 仓库返回 undefined。 */
 export function repoFiles(cwd) {
@@ -300,8 +344,9 @@ export function restoreBaseline(cwd, baseline) {
   for (const rel of current) {
     const baseHash = baseline.hashes.get(rel);
     if (baseHash === undefined) {
-      // 基线里读不到的文件视为「未知」，不能当成新增文件删掉
-      if (unreadable.has(rel)) continue;
+      // 基线里读不到的文件视为「未知」，不能当成新增文件删掉；
+      // `.pi/` 下可能是宿主运行期文件（tasks 等），不在这里删（其改动由 workflow 配置锁判定）
+      if (unreadable.has(rel) || rel === ".pi" || rel.startsWith(".pi/")) continue;
       try {
         rmSync(join(cwd, rel), { force: true });
         removed.push(rel);
@@ -309,18 +354,26 @@ export function restoreBaseline(cwd, baseline) {
         // 删除失败就留着，反馈里会被后面的门禁发现
       }
     } else if (fileHash(join(cwd, rel)) !== baseHash) {
-      const dest = join(cwd, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      cpSync(join(baseline.dir, rel), dest);
-      restored.push(rel);
+      try {
+        const dest = join(cwd, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        cpSync(join(baseline.dir, rel), dest);
+        restored.push(rel);
+      } catch {
+        // 单个文件恢复失败不中断整条 run
+      }
     }
   }
   for (const rel of baseline.files) {
     if (existsSync(join(cwd, rel))) continue;
-    const dest = join(cwd, rel);
-    mkdirSync(dirname(dest), { recursive: true });
-    cpSync(join(baseline.dir, rel), dest);
-    restored.push(rel);
+    try {
+      const dest = join(cwd, rel);
+      mkdirSync(dirname(dest), { recursive: true });
+      cpSync(join(baseline.dir, rel), dest);
+      restored.push(rel);
+    } catch {
+      // ignore
+    }
   }
   return { restored, removed };
 }
@@ -332,20 +385,25 @@ export function diffBaseline(cwd, baseline) {
   const changed = [];
   const added = [];
   const removed = [];
+  const unreadableSet = new Set(baseline.unreadable ?? []);
+  const removedSet = new Set(removed);
   for (const rel of current) {
     const hash = fileHash(join(cwd, rel));
     if (hash === null) {
       // tracked 但已被删除：git ls-files 仍会列出它，必须判成 removed
-      if (baseline.hashes.has(rel)) removed.push(rel);
+      if (baseline.hashes.has(rel)) {
+        removed.push(rel);
+        removedSet.add(rel);
+      }
       continue;
     }
     const baseHash = baseline.hashes.get(rel);
     if (baseHash === undefined) {
-      if (!(baseline.unreadable ?? []).includes(rel)) added.push(rel);
+      if (!unreadableSet.has(rel)) added.push(rel);
     } else if (baseHash !== hash) changed.push(rel);
   }
   for (const rel of baseline.files) {
-    if (!currentSet.has(rel) && !removed.includes(rel)) removed.push(rel);
+    if (!currentSet.has(rel) && !removedSet.has(rel)) removed.push(rel);
   }
   return { changed, added, removed };
 }
@@ -392,12 +450,12 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       const src = join(cwd, rel);
       try {
         if (!statSync(src).isFile()) continue;
+        const dest = join(sanityDir, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        cpSync(src, dest);
       } catch {
         continue;
       }
-      const dest = join(sanityDir, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      cpSync(src, dest);
     }
     linkDependencyDirs(cwd, sanityDir);
     const sanity = await runVerifyIn(shell, sanityDir, verifyCommand);
@@ -408,22 +466,36 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       };
     }
 
+    const unreadableBase = new Set(baseline.unreadable ?? []);
+    let copyError;
     for (const rel of current) {
+      if (unreadableBase.has(rel)) continue; // 基线读不到的文件视为未知，不参与 revert 对比
       const isTest = isTestPath(rel);
       const hadBaseline = baseline.hashes.has(rel);
       // 测试：用当前版本；非测试：用基线版本；基线没有的非测试新文件：丢弃（属于实现）
       const src = isTest ? join(cwd, rel) : hadBaseline ? join(baseline.dir, rel) : undefined;
       if (!src || !existsSync(src)) continue;
-      const dest = join(revertDir, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      cpSync(src, dest);
+      try {
+        const dest = join(revertDir, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        cpSync(src, dest);
+      } catch (error) {
+        copyError = error;
+      }
     }
     // 基线有、被删掉的文件（非测试）补回来
     for (const rel of baseline.files) {
       if (isTestPath(rel) || existsSync(join(revertDir, rel))) continue;
-      const dest = join(revertDir, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      cpSync(join(baseline.dir, rel), dest);
+      try {
+        const dest = join(revertDir, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        cpSync(join(baseline.dir, rel), dest);
+      } catch (error) {
+        copyError = error;
+      }
+    }
+    if (copyError !== undefined) {
+      return { unreliable: `revert-red 临时副本复制失败：${String(copyError?.message ?? copyError).slice(0, 200)}` };
     }
     linkDependencyDirs(cwd, revertDir);
     return await runVerifyIn(shell, revertDir, verifyCommand);
@@ -433,7 +505,8 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
   }
 }
 
-const BLOCKER_PATH = /([A-Za-z0-9_@./\\-]+\.[A-Za-z0-9]+):(\d+)/;
+// 从行里取最后一个 `:行号` 前的部分作为路径（支持空格/CJK/无扩展名），并去掉前导列表符号
+const BLOCKER_PATH = /^(.*\.[^:]*|.*?):(\d+)(?=\s|$)/;
 
 /** 审查 blocker 的 `路径:行号` 机器核对：必须在仓库内、文件存在且行号不越界。 */
 export function validateBlockers(blockers, cwd) {
@@ -446,16 +519,19 @@ export function validateBlockers(blockers, cwd) {
     root = cwd;
   }
   for (const blocker of blockers ?? []) {
-    const match = BLOCKER_PATH.exec(String(blocker));
+    const text = String(blocker).trim().replace(/^[-*+]\s+/, "");
+    const match = BLOCKER_PATH.exec(text);
     let ok = false;
     if (match) {
-      const filePath = join(cwd, match[1]);
+      const rawPath = match[1].trim();
+      const filePath = isAbsolute(rawPath) ? rawPath : join(cwd, rawPath);
       const line = Number(match[2]);
       try {
         const real = realpathSync(filePath);
         const inside = real === root || real.startsWith(root.endsWith("/") ? root : `${root}/`);
         if (inside && statSync(filePath).isFile() && line >= 1) {
-          const lines = readFileSync(filePath, "utf8").split("\n").length;
+          const content = readFileSync(filePath, "utf8");
+          const lines = content.endsWith("\n") ? content.split("\n").length - 1 : content.split("\n").length;
           ok = line <= lines;
         }
       } catch {
@@ -580,7 +656,7 @@ async function runGate(shell, command) {
 }
 
 /** 机器核对：测试文件锁定 + 控制文件锁定 + 确定性门禁 + revert-red。 */
-async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false }) {
+async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline }) {
   const failures = [];
   const warnings = [];
   let gate;
@@ -593,7 +669,12 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     changedFiles = [...new Set([...diff.changed, ...diff.added, ...diff.removed])].sort();
     testFilesTouched = changedFiles.filter(isTestPath);
     controlFilesTouched = changedFiles.filter(isControlPath);
-    const workflowConfigTouched = changedFiles.filter(isWorkflowConfigPath);
+    const configTouchedFromGit = changedFiles.filter(isWorkflowConfigPath);
+    const configTouchedFromHash = configBaseline ? diffWorkflowConfigs(configBaseline, hashWorkflowConfigs(cwd)) : [];
+    const workflowConfigTouched = [...new Set([...configTouchedFromGit, ...configTouchedFromHash])];
+    for (const rel of configTouchedFromHash) {
+      if (!changedFiles.includes(rel)) changedFiles.push(rel);
+    }
     if (lockTests && testFilesTouched.length > 0) {
       failures.push(`测试文件被改动（禁止改测试，只能改实现）：${testFilesTouched.join(", ")}`);
     }
@@ -723,24 +804,33 @@ export const fixFlow = {
     ["ok", "mode", "rounds", "implementation", "history"],
   ),
   async run(input, { agent, prompt, shell, phase, log, run }) {
-    const defaults = readProjectDefaults(run.cwd);
-    const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
-    const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
-    const mode = input.mode ?? "auto";
     const cwd = run.cwd;
     const extra = contextBlock(input.context);
-
-    const files = repoFiles(cwd);
-    const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
-    const baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
-    const baselineSkip = !files ? "非 git 仓库" : snapshot?.skipped;
     const history = [];
     let feedback = "";
     let rootCause = "";
     let changeSummary = "";
     let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
+    let baseline;
+    let baselineSkip;
+    let configBaseline;
+    let maxRounds = 2;
+    let actualMode = "full";
+    let lastVerify;
+    let lastReview;
+    let lastGate;
 
     try {
+      const defaults = readProjectDefaults(cwd);
+      maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
+      const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
+      const mode = input.mode ?? "auto";
+      const files = repoFiles(cwd);
+      const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
+      baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
+      baselineSkip = !files ? "非 git 仓库" : snapshot?.skipped;
+      configBaseline = hashWorkflowConfigs(cwd);
+
       const engineer = agent.create({
         name: "engineer",
         label: "Fix engineer",
@@ -759,7 +849,7 @@ export const fixFlow = {
 
 要求：
 1. 用最小改动修掉根因，不做无关重构，不顺手改格式或相邻代码。
-2. 只改必要文件；**禁止修改测试文件**（测试文件被改动会被门禁直接判失败）。
+2. 只改必要文件；**禁止修改测试文件、测试控制文件（package.json 等）与 .pi/ 配置**（被改动会被门禁直接判失败）。
 3. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
           {
             task: input.task,
@@ -769,25 +859,25 @@ export const fixFlow = {
           },
         );
 
-      const reviewPrompt = (verifyText) =>
+      const reviewPrompt = (verify) =>
         prompt(
           `{base}
 
 机器核对的改动文件清单：
 {files}
 
-验证结论（JSON）：
+验证结论与机器核对（JSON）：
 {verify}`,
           {
             base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
             files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
-            verify: verifyText,
+            verify: JSON.stringify({ verify: verify ?? null, checks: checksRecord }),
           },
         );
 
-      const reviewStep = async (label) => {
+      const reviewStep = async (label, verify) => {
         phase(`review ${label}`);
-        const review = await agent(reviewPrompt(JSON.stringify(checksRecord)), {
+        const review = await agent(reviewPrompt(verify), {
           label: `Review ${label}`,
           agentBot: "code-reviewer",
           outputSchema: reviewSchema,
@@ -817,9 +907,10 @@ export const fixFlow = {
         history.push("fast 需要 verifyCommand（没有任何确定性门禁），已降级为 full");
       }
       if (wantFast) {
+        actualMode = "fast";
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: NODE_TIMEOUT_MS }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -850,6 +941,7 @@ export const fixFlow = {
           feedback = buildFeedback(undefined, machine, undefined);
           history.push(`fast: verify failed — ${clip(feedback, 500)}`);
         }
+        actualMode = "full";
         log("fast path 未通过，升级到全流程");
         if (baseline) {
           const undone = restoreBaseline(cwd, baseline);
@@ -880,10 +972,6 @@ export const fixFlow = {
       );
       rootCause = `${diagnose.rootCause}\n证据：${(diagnose.evidence ?? []).join("; ")}\n修复方案：${diagnose.fixPlan}`;
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
-
-      let lastVerify;
-      let lastReview;
-      let lastGate;
 
       for (let round = 1; round <= maxRounds; round += 1) {
         phase(`fix ${round}`);
@@ -919,7 +1007,7 @@ export const fixFlow = {
           { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -937,7 +1025,7 @@ export const fixFlow = {
           continue;
         }
 
-        const review = await reviewStep(String(round));
+        const review = await reviewStep(String(round), lastVerify);
         lastReview = review.review;
         if (!review.clean) {
           feedback = review.feedbackText;
@@ -977,10 +1065,13 @@ export const fixFlow = {
     } catch (error) {
       return {
         ok: false,
-        mode,
+        mode: actualMode,
         rounds: 0,
         rootCause: rootCause || "(流程异常中止，未完成诊断)",
         ...(changeSummary ? { changeSummary } : {}),
+        ...(lastVerify ? { verify: lastVerify } : {}),
+        ...(lastReview ? { review: lastReview } : {}),
+        ...(lastGate ? { gate: lastGate } : {}),
         checks: checksRecord,
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
@@ -1028,31 +1119,42 @@ export const featureFlow = {
     ["ok", "mode", "rounds", "implementation", "history"],
   ),
   async run(input, { agent, prompt, shell, phase, log, run }) {
-    const defaults = readProjectDefaults(run.cwd);
-    const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
-    const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
-    const ui = input.ui ?? defaults.ui ?? false;
-    const mode = input.mode ?? "auto";
     const cwd = run.cwd;
     const extra = contextBlock(input.context);
-
-    const files = repoFiles(cwd);
-    const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
-    const baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
-    const baselineSkip = !files ? "非 git 仓库" : snapshot?.skipped;
     const history = [];
     let feedback = "";
     let changeSummary = "";
     let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
     let research;
-
-    // fast 需要 verifyCommand，否则跳过调研换来的只是无门禁流程
-    const effectiveMode = mode === "fast" && !verifyCommand ? "full" : mode;
-    if (mode === "fast" && !verifyCommand) {
-      history.push("fast 需要 verifyCommand（没有任何确定性门禁），已降级为 full");
-    }
+    let baseline;
+    let baselineSkip;
+    let configBaseline;
+    let maxRounds = 2;
+    let reportedMode = "full";
+    let lastVerify;
+    let lastReview;
+    let lastUi;
+    let lastGate;
 
     try {
+      const defaults = readProjectDefaults(cwd);
+      maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
+      const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
+      const ui = input.ui ?? defaults.ui ?? false;
+      const mode = input.mode ?? "auto";
+      const files = repoFiles(cwd);
+      const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
+      baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
+      baselineSkip = !files ? "非 git 仓库" : snapshot?.skipped;
+      configBaseline = hashWorkflowConfigs(cwd);
+
+      // fast 需要 verifyCommand，否则跳过调研换来的只是无门禁流程
+      const effectiveMode = mode === "fast" && !verifyCommand ? "full" : mode;
+      reportedMode = effectiveMode === "fast" ? "fast" : "full";
+      if (mode === "fast" && !verifyCommand) {
+        history.push("fast 需要 verifyCommand（没有任何确定性门禁），已降级为 full");
+      }
+
       if (effectiveMode !== "fast") {
         phase("research");
         research = await agent(
@@ -1079,11 +1181,6 @@ ${input.task}${extra}
         agentBot: "fullstack-engineer",
         timeoutMs: NODE_TIMEOUT_MS,
       });
-
-      let lastVerify;
-      let lastReview;
-      let lastUi;
-      let lastGate;
 
       for (let round = 1; round <= maxRounds; round += 1) {
         phase(`implement ${round}`);
@@ -1141,7 +1238,7 @@ ${input.task}${extra}
           { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1167,12 +1264,12 @@ ${input.task}${extra}
 机器核对的改动文件清单：
 {files}
 
-验证结论（JSON）：
+验证结论与机器核对（JSON）：
 {verify}`,
             {
               base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
               files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
-              verify: JSON.stringify(lastVerify),
+              verify: JSON.stringify({ verify: lastVerify ?? null, checks: checksRecord }),
             },
           ),
           { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
@@ -1226,7 +1323,7 @@ ${input.task}${extra}
         history.push(`round ${round}: passed`);
         return {
           ok: true,
-          mode: effectiveMode,
+          mode: reportedMode,
           rounds: round,
           summary: lastReview.summary,
           ...(changeSummary ? { changeSummary } : {}),
@@ -1243,7 +1340,7 @@ ${input.task}${extra}
 
       return {
         ok: false,
-        mode: effectiveMode,
+        mode: reportedMode,
         rounds: maxRounds,
         ...(changeSummary ? { changeSummary } : {}),
         ...(research ? { research } : {}),
@@ -1258,10 +1355,14 @@ ${input.task}${extra}
     } catch (error) {
       return {
         ok: false,
-        mode: effectiveMode,
+        mode: reportedMode,
         rounds: 0,
         ...(changeSummary ? { changeSummary } : {}),
         ...(research ? { research } : {}),
+        ...(lastVerify ? { verify: lastVerify } : {}),
+        ...(lastReview ? { review: lastReview } : {}),
+        ...(lastUi ? { ui: lastUi } : {}),
+        ...(lastGate ? { gate: lastGate } : {}),
         checks: checksRecord,
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],

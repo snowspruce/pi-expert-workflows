@@ -19,12 +19,47 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const args = process.argv.slice(2);
-const hasFlag = (name) => args.includes(`--${name}`);
-const value = (name, fallback) => {
-  const hit = args.find((arg) => arg.startsWith(`--${name}=`));
-  return hit ? hit.slice(name.length + 3) : fallback;
-};
+// 严格参数解析（与 eval.mjs 一致：未知/缺值/非法值直接退出 2）
+const BOOL_FLAGS = new Set(["json"]);
+const VALUE_FLAGS = new Set(["home", "limit", "workflow", "exclude"]);
+const bools = new Set();
+const values = {};
+{
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const eq = arg.indexOf("=");
+    const name = arg.startsWith("--") ? (eq >= 0 ? arg.slice(2, eq) : arg.slice(2)) : null;
+    if (!name) {
+      console.error(`未知参数：${arg}`);
+      process.exit(2);
+    }
+    if (BOOL_FLAGS.has(name)) {
+      if (eq >= 0) {
+        console.error(`--${name} 不接受值`);
+        process.exit(2);
+      }
+      bools.add(name);
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name)) {
+      console.error(`未知参数：--${name}`);
+      process.exit(2);
+    }
+    let val;
+    if (eq >= 0) val = arg.slice(eq + 1);
+    else {
+      val = argv[++i];
+      if (val === undefined || val.startsWith("--")) {
+        console.error(`--${name} 缺少值`);
+        process.exit(2);
+      }
+    }
+    values[name] = val;
+  }
+}
+const hasFlag = (name) => bools.has(name);
+const value = (name, fallback) => values[name] ?? fallback;
 
 const home = value("home", join(homedir(), ".pi", "workflows"));
 const rawLimit = value("limit", "200");
@@ -131,14 +166,17 @@ for (const run of runs) {
 
   for (const line of result?.history ?? []) {
     // 只统计真正的失败行（warn/降级/回滚等不算失败；含 "passed" 字样的失败摘要也不会被误过滤）
-    const failed = /^(round \d+:|fast:)\s*.*\bfailed\b/.test(line);
-    if (!failed) continue;
+    const match = /^(round \d+:|fast:)\s*(?:(verify|review|ui)\s+)?failed\b/.exec(line);
+    const crash = /^error:\s*/.test(line);
+    if (!match && !crash) continue;
     const reason = line
       .replace(/^(round \d+:|fast:)\s*/, "")
       .replace(/^[^—]*failed\s*—\s*/, "")
+      .replace(/^error:\s*/, "")
       .replace(/\s+/g, " ")
       .trim();
-    const label = `${reason.slice(0, 120) || line.slice(0, 120)}${line.includes("verify failed") ? " (verify)" : line.includes("review failed") ? " (review)" : line.includes("ui failed") ? " (ui)" : ""}`;
+    const kindTag = match?.[2] ? ` (${match[2]})` : crash ? " (crash)" : "";
+    const label = `${(reason.slice(0, 120) || line.slice(0, 120))}${kindTag}`;
     failures.set(label, (failures.get(label) ?? 0) + 1);
   }
 

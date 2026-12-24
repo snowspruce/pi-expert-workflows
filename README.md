@@ -38,7 +38,7 @@ featureFlow:
 | --- | --- |
 | 模型层 | 节点 `outputSchema`：`qa.passed/failures`、`review.pass/blockers` |
 | 确定性层 | `verifyCommand` shell 退出码（可信项目默认值或显式入参） |
-| 机器核对层 | ① 测试文件锁（fixFlow）：改动任一测试文件直接判失败，覆盖 JS/TS `*.test.*`、Python `test_*.py`/`*_test.py`/`conftest.py`、Go `*_test.go`、Ruby `*_spec.rb`、Java/Kotlin `*Test.java`、`tests/`/`__tests__/`/`spec/` 目录；② revert-red：先跑一次「当前工作区副本」预检确认临时目录能复现门禁通过，再把非测试文件回退到基线、保留当前测试跑一遍，测试必须重新变红；预检不过记 `unreliable`，非 git/超大仓库记 `skipped`（不谎报 red-ok，并在 history 里写 warn）；③ 审查 blocker 必须写 `相对路径:行号` 且文件真实存在，否则判无效要求重审 |
+| 机器核对层 | ① 测试文件锁（fixFlow）：改动任一测试文件直接判失败，覆盖 JS/TS `*.test.*`、Python `test_*.py`/`*_test.py`/`conftest.py`、Go `*_test.go`、Ruby `*_spec.rb` 与 `spec/(spec_helper|rails_helper|support/|factories/)`、Java/Kotlin `*Test.java`、仓库根 `spec/`/`specs/`、`tests/`/`__tests__/` 目录；另锁测试控制文件（根 package.json/锁文件/pytest 配置/Gemfile/go.mod/测试框架配置/.gitignore）与 `.pi/` 项目配置（直接扫盘哈希，不依赖 git 可见性）；② revert-red：先跑一次「当前工作区副本」预检确认临时目录能复现门禁通过，再把非测试文件回退到基线、保留当前测试跑一遍，测试必须重新变红；预检不过记 `unreliable`，非 git/超大仓库记 `skipped`（不谎报 red-ok，并在 history 里写 warn）；③ 审查 blocker 必须写 `相对路径:行号` 且文件真实存在，否则判无效要求重审 |
 
 调用（带默认预算，防长任务烧钱）：
 
@@ -57,7 +57,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.8.0`，形如 `0.8.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.9.0`，形如 `0.9.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -130,13 +130,13 @@ npm test
 npm run eval                              # 跑全部 25 条 case，写 evals/runs/<时间戳>.json，与 baseline 比对
 node scripts/eval.mjs --repeat=3          # 每条跑 3 次：pass@1 + 轮数方差
 node scripts/eval.mjs --only=fix-cache-number-key --concurrency=1
-node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json
+node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json（未知参数/未知 case id/缺夹具/非 schemaVersion=1 的基线均在跑前退出 2）
 ```
 
 - `evals/fixtures/<id>/`：最小夹具仓库（`node --test` 可跑），git 初始化后作为改动基线
 - `evals/cases/cases.json`：case 定义（`workflow`、`task`、`expectOk`、`maxRounds`）
 - 执行方式：临时目录复制夹具 → `pi -p --no-session` 启动 workflow（`foreground: true`）→ 从 `~/.pi/workflows` 读该 run 的 `result.json` / `summary.json` / `state.json`
-- 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks/revertRed/implementation/history`
+- 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks`（revertRed 在 `checks.revertRed`）`/implementation/history`
 - 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
 - 负例语义：`expectOk=false` 的 case 必须同时满足 `ok=false` 且（门禁退出码非 0 或 `history` 非空），崩溃/超时导致的空失败不算通过
 - 夹具 case 一览（25 条）：`fix-*` 14 条 + `feature-*` 11 条（含 `fix-negative-gate` 必须失败；多文件深合并、异步顺序、不可变排序、事件总线、SQL 构造、迁移执行器等）

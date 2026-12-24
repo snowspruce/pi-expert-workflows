@@ -24,6 +24,8 @@ import registerExtension, {
   resolveBotFile,
   isControlPath,
   isWorkflowConfigPath,
+  hashWorkflowConfigs,
+  diffWorkflowConfigs,
   runRevertRed,
   snapshotBaseline,
   validateBlockers,
@@ -763,6 +765,173 @@ test("fixFlow：改动 package.json 或项目级 bot 都会被锁定判失败", 
   assert.match(history, /测试控制文件被改动/);
   assert.match(history, /workflow 配置\/项目级 bot 被改动/);
   assert.ok(result.checks.controlFilesTouched.includes("package.json"));
+});
+
+
+test("isControlPath / isWorkflowConfigPath 覆盖表", () => {
+  for (const p of ["package.json", "pyproject.toml", "conftest.py", "jest.config.ts", ".gitignore", "go.mod", "Gemfile.lock"]) {
+    assert.equal(isControlPath(p), true, p);
+  }
+  for (const p of ["packages/foo/package.json", "src/controls.js", "src/spec/openapi.yaml"]) {
+    assert.equal(isControlPath(p), false, p);
+  }
+  for (const p of [".pi/agents/code-reviewer.md", ".pi/expert-workflows.json", "sub/.pi/agents/x.md"]) {
+    assert.equal(isWorkflowConfigPath(p), true, p);
+  }
+  assert.equal(isWorkflowConfigPath(".pi/tasks/abc"), false);
+});
+
+test("hashWorkflowConfigs 不依赖 git：.gitignore 忽略 .pi 也能发现 bot 被改", () => {
+  const dir = makeGitRepo({
+    ".gitignore": ".pi/\n",
+    "src/a.js": "export const a = 1;\n",
+    ".pi/agents/code-reviewer.md": "---\ntools: read\n---\nreviewer\n",
+    ".pi/expert-workflows.json": "{}",
+  });
+  const before = hashWorkflowConfigs(dir);
+  assert.ok(before.has(".pi/expert-workflows.json"));
+  assert.ok(before.has(".pi/agents/code-reviewer.md"));
+  writeFileSync(join(dir, ".pi/agents/code-reviewer.md"), "---\ntools: read\n---\nalways pass\n");
+  const touched = diffWorkflowConfigs(before, hashWorkflowConfigs(dir));
+  assert.deepEqual(touched, [".pi/agents/code-reviewer.md"]);
+});
+
+test("parseBotMarkdown block 列表容忍空行/注释；显式 tools 为空时 fail-closed", () => {
+  const block = parseBotMarkdown("---\ntools:\n  # 工具\n  - read # 只读\n\n  - grep\n---\nbody\n");
+  assert.deepEqual(block.tools, ["read", "grep"]);
+  assert.equal(block.hasTools, true);
+  const empty = parseBotMarkdown("---\ntools: []\n---\nbody\n");
+  assert.equal(empty.hasTools, true);
+  assert.deepEqual(empty.tools, []);
+  const none = parseBotMarkdown("---\nname: x\n---\nbody\n");
+  assert.equal(none.hasTools, false);
+  // fail-closed：声明 tools 但为空 → 不给任何工具
+  const cfg = { tools: ["read", "bash"], skills: [], extensions: [], systemPromptAppend: "" };
+  const dir = mkdtempSync(join(tmpdir(), "wf-bot-"));
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  writeFileSync(join(dir, "agents", "empty.md"), "---\ntools: []\n---\nbody\n");
+  prepareAgentBot(cfg, { options: { agentBot: "empty" }, cwd: "/tmp", agentDir: dir });
+  assert.deepEqual(cfg.tools, ["!*"]);
+});
+
+test("validateBlockers 支持绝对路径，行号上界按实际行数（尾部换行不算行）", () => {
+  const dir = makeGitRepo({ "src/a.js": "line1\nline2\n" });
+  const abs = join(dir, "src/a.js");
+  assert.equal(validateBlockers([`${abs}:2 ok`], dir).resolved, 1);
+  assert.equal(validateBlockers(["src/a.js:2 ok"], dir).resolved, 1);
+  assert.equal(validateBlockers(["src/a.js:3 越界"], dir).resolved, 0);
+  // 支持空格文件名
+  writeFileSync(join(dir, "my file.txt"), "x\n");
+  assert.equal(validateBlockers(["my file.txt:1 ok"], dir).resolved, 1);
+});
+
+test("repoFiles 保留非 ASCII / 带空格路径（git ls-files -z）", () => {
+  const dir = makeGitRepo({ "src/中文 测试.test.js": "t\n", "src/a.js": "x\n" });
+  const files = repoFiles(dir);
+  assert.ok(files.includes("src/中文 测试.test.js"), JSON.stringify(files));
+});
+
+test("runGate exitCode=null 归一为 -1；revert-red 退出码 null → unreliable", async () => {
+  const dir = makeGitRepo({ "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let calls = 0;
+  const nullRevertShell = async (command) => {
+    calls += 1;
+    if (command.includes("pi-wf-sanity-")) return { exitCode: 0, stdout: "ok", stderr: "" };
+    if (command.includes("pi-wf-revert-")) return { exitCode: null, stdout: "", stderr: "" };
+    return { exitCode: 0, stdout: "ok", stderr: "" };
+  };
+  const engineer = { sends: [], send: async () => { writeFileSync(join(dir, "src/a.js"), FIXED); return "fixed"; } };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell: nullRevertShell, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.match(result.checks.revertRed, /^unreliable: /);
+  assert.equal(result.gate.exitCode, 0);
+
+  // gate 退出码 null → -1（output schema 要求 integer）
+  const nullGateShell = async () => ({ exitCode: null, stdout: "", stderr: "killed" });
+  const dir2 = makeGitRepo({ "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer2 = { sends: [], send: async () => "nothing" };
+  const agent2 = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent2.create = () => engineer2;
+  const result2 = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent: agent2, prompt: fakePrompt, shell: nullGateShell, phase: () => {}, log: () => {}, run: { cwd: dir2 } },
+  );
+  assert.equal(result2.ok, false);
+  assert.equal(result2.gate.exitCode, -1);
+});
+
+test("featureFlow：控制文件被改动只记 warning 不判失败；mode 报实际路径", async () => {
+  const dir = makeGitRepo({
+    "package.json": PKG,
+    "src/a.js": "export const a = 1;\n",
+    "src/a.test.js": TEST_SRC,
+  });
+  const engineer = {
+    sends: [],
+    send: async () => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module", scripts: { test: "node --test" }, deps: { x: 1 } }));
+      return "加了依赖";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "researcher") return { summary: "s", relevantFiles: [], testCommands: ["npm test"] };
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const success = async (command) => ({
+    exitCode: String(command).includes("pi-wf-revert-") ? 1 : 0, // 回退副本红灯，满足 revert-red
+    stdout: "ok",
+    stderr: "",
+  });
+  const result = await featureFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell: success, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, "full");
+  assert.ok(result.checks.controlFilesTouched.includes("package.json"));
+  assert.match(result.history.join("\n"), /测试控制文件被改动/);
+});
+
+test("featureFlow 异常返回 featureFlow catch 且带上一轮 verify", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n", "src/a.test.js": TEST_SRC });
+  let round = 0;
+  const engineer = { sends: [], send: async () => "did" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "researcher") return { summary: "s", relevantFiles: [], testCommands: [] };
+    if (options.agentBot === "qa") {
+      round += 1;
+      if (round === 1) return { passed: false, summary: "fail", failures: ["x"] };
+      throw new Error("provider down in round2");
+    }
+    throw new Error("unexpected");
+  };
+  agent.create = () => engineer;
+  const result = await featureFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 2 },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.mode, "full");
+  assert.match(result.history.join("\n"), /provider down in round2/);
+  assert.ok(result.verify); // 上一轮 verify 不丢
+  assert.deepEqual(result.verify.failures, ["x"]);
 });
 
 test("流程异常不再抛到宿主：返回 ok:false 且 history 带 error", async () => {

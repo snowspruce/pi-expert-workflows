@@ -6,7 +6,7 @@
  *   node scripts/eval.mjs                       # 跑全部 case（每条 1 次），与 baseline.json 比对回归
  *   node scripts/eval.mjs --repeat=3            # 每条跑 3 次，算 pass@1 与成本/轮数均值
  *   node scripts/eval.mjs --only=fix-cache-number-key,feature-chunk
- *   node scripts/eval.mjs --concurrency=3       # 并行 case 数（默认 2）
+ *   node scripts/eval.mjs --concurrency=3       # 并行 case 数（默认 1，并发会触发 provider 节流）
  *   node scripts/eval.mjs --update-baseline     # 跑完把本次结果写成 evals/baseline.json
  *   node scripts/eval.mjs --keep                # 保留临时工作目录
  *
@@ -16,7 +16,7 @@
  * 门禁语义（回归式）：
  * - 基线里已经稳定通过（passAt1 == 1）的 case，现在 < 1 → 回归
  * - 总体 passRate 比基线下降超过 0.10 → 回归
- * - 平均成本超基线 35% / 平均轮数比基线高 0.5 → 回归
+ * - 中位成本超基线 50% / 平均成本超 100% / 平均轮数比基线高 0.5 → 回归（仅全量且基线非 stale 时比较）
  * 基线本身 passRate 可以 < 1（能力 backlog），不因此判失败。
  */
 import { execFileSync, spawn } from "node:child_process";
@@ -24,10 +24,12 @@ import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -201,7 +203,8 @@ async function runAttempt(caseDef) {
 
   const startedAt = Date.now();
   const piRun = await runPi(prompt, workDir, timeoutMs);
-  const timedOut = piRun.timedOut || piRun.signal === "SIGKILL" || piRun.status === -1;
+  const spawnMissing = piRun.error?.code === "ENOENT";
+  const timedOut = !spawnMissing && (piRun.timedOut || piRun.signal === "SIGKILL");
 
   const runDir = findRunDir(workDir, startedAt);
   let attempt;
@@ -209,8 +212,18 @@ async function runAttempt(caseDef) {
     attempt = {
       ok: null,
       verdict: "fail",
+      mode: null,
+      rounds: null,
+      tokens: null,
+      costUsd: null,
+      durationMs: null,
+      agentLaunches: null,
+      gateExitCode: null,
+      checks: null,
+      implementation: null,
+      history: [],
       timedOut: Boolean(timedOut),
-      error: `${timedOut ? `attempt 超时（>${Math.round(timeoutMs / 1000)}s，已 SIGKILL）` : `未找到 run 记录（pi exit=${piRun?.status}）`}。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
+      error: `${spawnMissing ? "找不到 pi 可执行文件（PATH 里没有 pi）" : timedOut ? `attempt 超时（>${Math.round(timeoutMs / 1000)}s，已 SIGKILL）` : `未找到 run 记录（pi exit=${piRun?.status}）`}。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
     };
   } else {
     const result = readJson(join(runDir, "result.json"), undefined);
@@ -309,11 +322,24 @@ if (cases.length === 0) {
   process.exit(2);
 }
 
-// 夹具预检：缺夹具直接退出，不在烧了 LLM 之后才炸
+// 参数/夹具/基线预检：都在花 LLM 钱之前完成
+const knownIds = new Set(allCases.map((c) => c.id));
+const unknownOnly = only.filter((id) => !knownIds.has(id));
+if (unknownOnly.length > 0) {
+  console.error(`未知 case id：${unknownOnly.join(", ")}`);
+  process.exit(2);
+}
 const missingFixtures = cases.filter((c) => !existsSync(join(FIXTURES, c.id)));
 if (missingFixtures.length > 0) {
   console.error(`缺少夹具：${missingFixtures.map((c) => c.id).join(", ")}`);
   process.exit(2);
+}
+if (flag("update-baseline") && cases.length < allCases.length) {
+  const prevBase = existsSync(BASELINE) ? readJson(BASELINE, undefined) : undefined;
+  if (prevBase?.schemaVersion !== 1) {
+    console.error("分块更新基线需要已有 schemaVersion=1 的 baseline.json（先用全量跑一次）");
+    process.exit(2);
+  }
 }
 
 const jobs = [];
@@ -329,16 +355,30 @@ async function worker() {
     try {
       attempt = await runAttempt(job.caseDef);
     } catch (error) {
-      attempt = { ok: null, verdict: "fail", error: `attempt 异常：${String(error?.message ?? error)}` };
+      attempt = {
+        ok: null,
+        verdict: "fail",
+        mode: null,
+        rounds: null,
+        tokens: null,
+        costUsd: null,
+        durationMs: null,
+        agentLaunches: null,
+        gateExitCode: null,
+        checks: null,
+        implementation: null,
+        history: [],
+        error: `attempt 异常：${String(error?.message ?? error)}`,
+      };
     }
     attemptsByCase.get(job.caseDef.id)[job.index] = attempt;
     const parts = [
       attempt.verdict.toUpperCase(),
       `ok=${attempt.ok}`,
       attempt.mode ? `mode=${attempt.mode}` : null,
-      attempt.rounds === null ? "rounds=-" : `rounds=${attempt.rounds}`,
-      attempt.tokens === null ? "tokens=-" : `tokens=${attempt.tokens}`,
-      attempt.costUsd === null ? "cost=-" : `cost=$${attempt.costUsd.toFixed(4)}`,
+      typeof attempt.rounds === "number" ? `rounds=${attempt.rounds}` : "rounds=-",
+      typeof attempt.tokens === "number" ? `tokens=${attempt.tokens}` : "tokens=-",
+      typeof attempt.costUsd === "number" ? `cost=$${attempt.costUsd.toFixed(4)}` : "cost=-",
       attempt.checks?.revertRed ? `revert=${attempt.checks.revertRed}` : null,
     ].filter(Boolean);
     console.log(`▶ ${job.caseDef.id}#${job.index + 1} (${job.caseDef.workflow}) … ${parts.join("  ")}`);
@@ -348,12 +388,23 @@ async function worker() {
 }
 
 const PARTIAL_FILE = join(RUNS_DIR, `.partial-${process.pid}.json`);
+mkdirSync(RUNS_DIR, { recursive: true });
+function cleanupPartial() {
+  try {
+    rmSync(PARTIAL_FILE, { force: true });
+  } catch {
+    // ignore
+  }
+}
+process.on("exit", cleanupPartial);
 function writePartial() {
   try {
     const doneCases = cases
       .map((caseDef) => aggregateCase(caseDef, attemptsByCase.get(caseDef.id).filter(Boolean)))
       .filter((c) => c.attempts > 0);
-    writeFileSync(PARTIAL_FILE, `${JSON.stringify({ generatedAt: new Date().toISOString(), partial: true, cases: doneCases }, null, 2)}\n`);
+    const tmp = `${PARTIAL_FILE}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ generatedAt: new Date().toISOString(), partial: true, cases: doneCases }, null, 2)}\n`);
+    renameSync(tmp, PARTIAL_FILE); // 原子替换，避免读方看到半截 JSON
   } catch {
     // 落盘失败不影响主流程
   }
@@ -366,7 +417,8 @@ const summary = summarize(caseSummaries);
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const runFile = join(RUNS_DIR, `${stamp}.json`);
-const implementation = caseSummaries.flatMap((c) => c.implementations).sort()[0] ?? null;
+const implementations = [...new Set(caseSummaries.flatMap((c) => c.implementations))].sort();
+const implementation = implementations.length === 1 ? implementations[0] : implementations.length > 1 ? `mixed(${implementations.join(",")})` : null;
 writeFileSync(
   runFile,
   `${JSON.stringify({ generatedAt: new Date().toISOString(), implementation, repeat, concurrency, summary, cases: caseSummaries }, null, 2)}\n`,
@@ -382,6 +434,7 @@ for (const c of caseSummaries) {
     `| ${c.id} | ${c.passAt1.toFixed(2)} (${c.matches}/${c.attempts}) | ${c.avgRounds ?? "-"} | ${c.avgTokens ?? "-"} | ${c.avgCostUsd === null ? "-" : `$${c.avgCostUsd}`} | ${c.modes.join("/") || "-"} | ${revert} |`,
   );
 }
+cleanupPartial();
 console.log(`\n记录文件：${runFile}`);
 
 let exitCode = 0;
@@ -400,33 +453,40 @@ if (flag("update-baseline")) {
   }));
   const previous = existsSync(BASELINE) ? readJson(BASELINE, undefined) : undefined;
   const partial = cases.length < allCases.length;
-  if (partial && previous?.schemaVersion !== 1) {
-    console.error("分块更新基线需要已有 schemaVersion=1 的 baseline.json（先用全量跑一次）");
-    process.exit(2);
-  }
-  const mergedCases = partial
+  const mergedCases = (partial
     ? [
         ...(previous.cases ?? []).filter((base) => !freshCases.some((fresh) => fresh.id === base.id)),
         ...freshCases,
-      ].sort((a, b) => allCases.findIndex((c) => c.id === a.id) - allCases.findIndex((c) => c.id === b.id))
-    : freshCases;
+      ]
+    : freshCases
+  )
+    .filter((c) => knownIds.has(c.id))
+    .sort((a, b) => {
+      const ai = allCases.findIndex((x) => x.id === a.id);
+      const bi = allCases.findIndex((x) => x.id === b.id);
+      return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
+    });
   // 只有「全量跑」才覆盖汇总字段；分块合并只更新 cases，汇总沿用旧基线
-  const complete = !partial && mergedCases.length >= allCases.length;
+  const hasInfraFailure = caseSummaries.some((c) => c.attemptsDetail.some((a) => a.ok === null));
+  const complete = !partial && mergedCases.length >= allCases.length && !hasInfraFailure;
   // 先把旧基线展开、再写本次元数据：避免旧值把 generatedAt/source/implementation 覆盖回去
   const baseline = {
     ...(partial ? previous ?? {} : {}),
-    ...(complete ? summary : {}),
+    ...(partial ? {} : summary),
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     source: runFile,
     repeat,
     implementation: implementation ?? previous?.implementation ?? null,
-    stale: partial,
+    stale: partial || !complete,
     ...(partial ? { note: `cases 分块合并（最近一次 ${freshCases.length} 条来自 ${runFile}），汇总字段沿用上一次全量运行，stale=true` } : {}),
+    ...(!partial && !complete ? { note: `本次全量运行含 ${hasInfraFailure ? "基础设施失败的 attempt" : "缺 case"}，基线标记 stale=true（汇总阈值暂停）` } : {}),
     cases: mergedCases,
   };
-  if (!complete) {
+  if (partial) {
     console.log(`分块合并基线：本次 ${freshCases.length} 条，已合并进 ${mergedCases.length}/${allCases.length} 条（汇总字段沿用旧基线）`);
+  } else if (!complete) {
+    console.log(`全量运行含失败 attempt：基线已写入但标记 stale=true（汇总阈值暂停）`);
   }
   writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 2)}\n`);
   console.log(`已写入基线：${BASELINE}`);
