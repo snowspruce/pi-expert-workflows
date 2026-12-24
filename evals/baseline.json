@@ -1,9 +1,4 @@
 {
-  "schemaVersion": 1,
-  "generatedAt": "2026-12-24T12:10:08.922Z",
-  "source": "evals/runs/2026-12-24T12-06-43-473Z.json（19 条全量汇总）+ 分块合并的 6 条",
-  "repeat": 3,
-  "implementation": "0.8.0（cases 为混合来源，需全量重跑刷新 baseline）",
   "cases": [
     {
       "id": "fix-sum-off-by-one",
@@ -12,9 +7,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 7512,
-      "avgCostUsd": 0.0055,
-      "medianCostUsd": 0.005713847999999999
+      "avgTokens": 7742,
+      "avgCostUsd": 0.0057,
+      "medianCostUsd": 0.005657508
     },
     {
       "id": "fix-cache-number-key",
@@ -23,9 +18,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9339,
-      "avgCostUsd": 0.0073,
-      "medianCostUsd": 0.0074076839999999994
+      "avgTokens": 10138,
+      "avgCostUsd": 0.0082,
+      "medianCostUsd": 0.008180363999999999
     },
     {
       "id": "fix-average-empty",
@@ -34,9 +29,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 7763,
-      "avgCostUsd": 0.0057,
-      "medianCostUsd": 0.0058741919999999994
+      "avgTokens": 8518,
+      "avgCostUsd": 0.0064,
+      "medianCostUsd": 0.006414402
     },
     {
       "id": "fix-load-all-async",
@@ -45,9 +40,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 8861,
-      "avgCostUsd": 0.0066,
-      "medianCostUsd": 0.006882576
+      "avgTokens": 9651,
+      "avgCostUsd": 0.0077,
+      "medianCostUsd": 0.007719785999999999
     },
     {
       "id": "fix-trim-config",
@@ -56,9 +51,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 8228,
-      "avgCostUsd": 0.0063,
-      "medianCostUsd": 0.006189251999999999
+      "avgTokens": 9508,
+      "avgCostUsd": 0.0075,
+      "medianCostUsd": 0.007504332
     },
     {
       "id": "fix-negative-gate",
@@ -67,9 +62,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 21208,
-      "avgCostUsd": 0.0157,
-      "medianCostUsd": 0.014796971999999999
+      "avgTokens": 22010,
+      "avgCostUsd": 0.0158,
+      "medianCostUsd": 0.015834078
     },
     {
       "id": "feature-chunk",
@@ -78,9 +73,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 26872,
-      "avgCostUsd": 0.0211,
-      "medianCostUsd": 0.020924664000000003
+      "avgTokens": 26590,
+      "avgCostUsd": 0.0209,
+      "medianCostUsd": 0.020908259999999998
     },
     {
       "id": "feature-capitalize-words",
@@ -89,9 +84,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 26753,
-      "avgCostUsd": 0.0213,
-      "medianCostUsd": 0.020157671999999998
+      "avgTokens": 26004,
+      "avgCostUsd": 0.0203,
+      "medianCostUsd": 0.020306946
     },
     {
       "id": "feature-dedupe-by",
@@ -100,9 +95,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 25640,
-      "avgCostUsd": 0.02,
-      "medianCostUsd": 0.020832468
+      "avgTokens": 25289,
+      "avgCostUsd": 0.0194,
+      "medianCostUsd": 0.019432109999999995
     },
     {
       "id": "feature-retry",
@@ -111,9 +106,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 30711,
-      "avgCostUsd": 0.0254,
-      "medianCostUsd": 0.026590224
+      "avgTokens": 30614,
+      "avgCostUsd": 0.0235,
+      "medianCostUsd": 0.023521278
     },
     {
       "id": "fix-config-merge",
@@ -122,9 +117,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 26256,
-      "avgCostUsd": 0.023,
-      "medianCostUsd": 0.014458404
+      "avgTokens": 54136,
+      "avgCostUsd": 0.0457,
+      "medianCostUsd": 0.045679932
     },
     {
       "id": "fix-queue-order",
@@ -133,9 +128,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9396,
-      "avgCostUsd": 0.0074,
-      "medianCostUsd": 0.006977904
+      "avgTokens": 9218,
+      "avgCostUsd": 0.007,
+      "medianCostUsd": 0.007049831999999999
     },
     {
       "id": "fix-date-format",
@@ -144,9 +139,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 7997,
-      "avgCostUsd": 0.0058,
-      "medianCostUsd": 0.005987400000000001
+      "avgTokens": 7848,
+      "avgCostUsd": 0.0057,
+      "medianCostUsd": 0.005748539999999999
     },
     {
       "id": "fix-slugify",
@@ -155,9 +150,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10223,
-      "avgCostUsd": 0.0082,
-      "medianCostUsd": 0.008901684
+      "avgTokens": 11043,
+      "avgCostUsd": 0.0088,
+      "medianCostUsd": 0.008821836
     },
     {
       "id": "fix-sort-immutable",
@@ -166,9 +161,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10784,
-      "avgCostUsd": 0.009,
-      "medianCostUsd": 0.008977356
+      "avgTokens": 9616,
+      "avgCostUsd": 0.0073,
+      "medianCostUsd": 0.007289423999999999
     },
     {
       "id": "feature-validator",
@@ -177,9 +172,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 35232,
-      "avgCostUsd": 0.0277,
-      "medianCostUsd": 0.028452827999999996
+      "avgTokens": 35292,
+      "avgCostUsd": 0.0281,
+      "medianCostUsd": 0.028052292
     },
     {
       "id": "feature-ttl-cache",
@@ -188,9 +183,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 32807,
-      "avgCostUsd": 0.0262,
-      "medianCostUsd": 0.026852783999999994
+      "avgTokens": 33114,
+      "avgCostUsd": 0.026,
+      "medianCostUsd": 0.025955646
     },
     {
       "id": "feature-pagination",
@@ -199,20 +194,20 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 31218,
-      "avgCostUsd": 0.0245,
-      "medianCostUsd": 0.026258484000000002
+      "avgTokens": 30978,
+      "avgCostUsd": 0.024,
+      "medianCostUsd": 0.024002604000000004
     },
     {
       "id": "feature-csv-parse",
       "workflow": "featureFlow",
       "expectedOk": true,
       "passAt1": 1,
-      "avgRounds": 1,
-      "medianRounds": 1,
-      "avgTokens": 38254,
-      "avgCostUsd": 0.0326,
-      "medianCostUsd": 0.033448836
+      "avgRounds": 1.5,
+      "medianRounds": 1.5,
+      "avgTokens": 49834,
+      "avgCostUsd": 0.0421,
+      "medianCostUsd": 0.042074466
     },
     {
       "id": "fix-invoice-rounding",
@@ -221,9 +216,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11327,
-      "avgCostUsd": 0.0091,
-      "medianCostUsd": 0.009206628
+      "avgTokens": 12695,
+      "avgCostUsd": 0.0106,
+      "medianCostUsd": 0.010569888
     },
     {
       "id": "fix-user-normalize",
@@ -232,9 +227,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10665,
-      "avgCostUsd": 0.0078,
-      "medianCostUsd": 0.006697079999999999
+      "avgTokens": 12507,
+      "avgCostUsd": 0.0104,
+      "medianCostUsd": 0.010381884000000001
     },
     {
       "id": "fix-batch-cleanup",
@@ -243,9 +238,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 24686,
-      "avgCostUsd": 0.012,
-      "medianCostUsd": 0.007610460000000001
+      "avgTokens": 11089,
+      "avgCostUsd": 0.009,
+      "medianCostUsd": 0.009036119999999998
     },
     {
       "id": "feature-event-bus",
@@ -254,9 +249,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 44455,
-      "avgCostUsd": 0.0274,
-      "medianCostUsd": 0.026892288
+      "avgTokens": 29653,
+      "avgCostUsd": 0.0229,
+      "medianCostUsd": 0.022933608
     },
     {
       "id": "feature-query-builder",
@@ -265,9 +260,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 35860,
-      "avgCostUsd": 0.0283,
-      "medianCostUsd": 0.029302116
+      "avgTokens": 34823,
+      "avgCostUsd": 0.0267,
+      "medianCostUsd": 0.026705873999999998
     },
     {
       "id": "feature-migration-runner",
@@ -276,21 +271,25 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 37337,
-      "avgCostUsd": 0.0299,
-      "medianCostUsd": 0.029844671999999996
+      "avgTokens": 40503,
+      "avgCostUsd": 0.0322,
+      "medianCostUsd": 0.03221619
     }
   ],
-  "attempts": 57,
-  "matches": 55,
-  "passRate": 0.965,
-  "avgRounds": 1,
+  "attempts": 50,
+  "matches": 50,
+  "passRate": 1,
+  "avgRounds": 1.02,
   "medianRounds": 1,
-  "avgTokens": 20348,
-  "avgCostUsd": 0.0162,
-  "medianCostUsd": 0.0152,
-  "avgDurationMs": 39793,
-  "totalCostUsd": 0.9002,
-  "note": "cases 25 条分别来自 v0.6.0 全量（19 条）与 v0.7.0 分块重跑（6 条合并）；顶层汇总字段来自 19 条集，stale=true → 汇总阈值比对会自动跳过，需跑一次全量 eval --update-baseline 刷新",
-  "stale": true
+  "avgTokens": 22336,
+  "avgCostUsd": 0.0177,
+  "medianCostUsd": 0.0158,
+  "avgDurationMs": 40347,
+  "totalCostUsd": 0.884,
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-24T16:33:40.365Z",
+  "source": "/Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-24T16-33-40-363Z.json",
+  "repeat": 2,
+  "implementation": "mixed(0.9.0+5b66abd2af39,0.9.1+95637987d803)",
+  "stale": false
 }
