@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-24T12:10:08.922Z",
-  "source": "/Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-24T12-10-08-920Z.json",
+  "source": "evals/runs/2026-12-24T12-06-43-473Z.json",
   "repeat": 3,
-  "implementation": "0.7.0+0f97a3a41474",
+  "implementation": "0.7.0（fix-sum-off-by-one / fix-negative-gate 两条按 v0.7 重跑合并；汇总字段来自 v0.6.0 全量 57 attempts）",
   "cases": [
     {
       "id": "fix-sum-off-by-one",
@@ -215,14 +215,15 @@
       "medianCostUsd": 0.033448836
     }
   ],
-  "attempts": 6,
-  "matches": 6,
-  "passRate": 1,
+  "attempts": 57,
+  "matches": 55,
+  "passRate": 0.965,
   "avgRounds": 1,
   "medianRounds": 1,
-  "avgTokens": 14360,
-  "avgCostUsd": 0.0106,
-  "medianCostUsd": 0.0093,
-  "avgDurationMs": 24805,
-  "totalCostUsd": 0.0636
+  "avgTokens": 20348,
+  "avgCostUsd": 0.0162,
+  "medianCostUsd": 0.0152,
+  "avgDurationMs": 39793,
+  "totalCostUsd": 0.9002,
+  "note": "cases 分块合并：两条 case 的 passAt1 来自 v0.7.0 重跑，其余来自 v0.6.0 全量运行"
 }

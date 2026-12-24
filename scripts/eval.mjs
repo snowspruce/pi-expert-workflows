@@ -325,7 +325,8 @@ if (flag("update-baseline")) {
         ...freshCases,
       ].sort((a, b) => allCases.findIndex((c) => c.id === a.id) - allCases.findIndex((c) => c.id === b.id))
     : freshCases;
-  const complete = mergedCases.length >= allCases.length;
+  // 只有「全量跑」才覆盖汇总字段；分块合并只更新 cases，汇总沿用旧基线
+  const complete = !partial && mergedCases.length >= allCases.length;
   const baseline = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -334,6 +335,7 @@ if (flag("update-baseline")) {
     implementation: implementation ?? previous?.implementation ?? null,
     ...(complete ? summary : previous ?? {}),
     cases: mergedCases,
+    ...(partial ? { note: `cases 分块合并（最近一次 ${freshCases.length} 条来自 ${runFile}），汇总字段沿用上一次全量运行` } : {}),
   };
   if (!complete) {
     console.log(`分块合并基线：本次 ${freshCases.length} 条，已合并进 ${mergedCases.length}/${allCases.length} 条（汇总字段沿用旧基线）`);
@@ -354,18 +356,23 @@ if (flag("update-baseline")) {
         regressions.push(`${base.id} 回归：pass@1 ${base.passAt1} → ${now.passAt1}`);
       }
     }
-    if (summary.passRate < baseline.passRate - 0.1) {
+    // 汇总级阈值只在全量运行时比较：子集跑的均值/中位数与全量基线不可比
+    const fullRun = cases.length === allCases.length;
+    if (!fullRun) {
+      console.log(`\n子集运行（${cases.length}/${allCases.length} 条）：只做逐 case 回归比对，跳过汇总阈值`);
+    }
+    if (fullRun && summary.passRate < baseline.passRate - 0.1) {
       regressions.push(`通过率下降超过 0.10：${baseline.passRate} → ${summary.passRate}`);
     }
-    if (baseline.avgRounds > 0 && summary.avgRounds > baseline.avgRounds + 0.5) {
+    if (fullRun && baseline.avgRounds > 0 && summary.avgRounds > baseline.avgRounds + 0.5) {
       regressions.push(`平均轮数上升：${baseline.avgRounds} → ${summary.avgRounds}`);
     }
     // 成本用中位数比对（小样本均值被长尾拉偏）：中位数涨 >50% 或均值涨 >100% 判回归
     const baseMedianCost = baseline.medianCostUsd ?? baseline.avgCostUsd;
-    if (baseMedianCost > 0 && (summary.medianCostUsd ?? summary.avgCostUsd) > baseMedianCost * 1.5) {
+    if (fullRun && baseMedianCost > 0 && (summary.medianCostUsd ?? summary.avgCostUsd) > baseMedianCost * 1.5) {
       regressions.push(`中位成本上升 >50%：$${baseMedianCost} → $${summary.medianCostUsd}`);
     }
-    if (baseline.avgCostUsd > 0 && summary.avgCostUsd > baseline.avgCostUsd * 2) {
+    if (fullRun && baseline.avgCostUsd > 0 && summary.avgCostUsd > baseline.avgCostUsd * 2) {
       regressions.push(`平均成本上升 >100%：$${baseline.avgCostUsd} → $${summary.avgCostUsd}`);
     }
   }

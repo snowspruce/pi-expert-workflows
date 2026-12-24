@@ -1,0 +1,71 @@
+{
+  "generatedAt": "2026-12-24T12:14:35.012Z",
+  "implementation": "0.7.0+0f97a3a41474",
+  "repeat": 1,
+  "concurrency": 1,
+  "summary": {
+    "cases": 1,
+    "attempts": 1,
+    "matches": 1,
+    "passRate": 1,
+    "avgRounds": 1,
+    "medianRounds": 1,
+    "avgTokens": 32158,
+    "avgCostUsd": 0.0249,
+    "medianCostUsd": 0.0249,
+    "avgDurationMs": 59515,
+    "totalCostUsd": 0.0249
+  },
+  "cases": [
+    {
+      "id": "feature-pagination",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "attempts": 1,
+      "matches": 1,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 32158,
+      "avgCostUsd": 0.0249,
+      "medianCostUsd": 0.024859655999999997,
+      "avgDurationMs": 59515,
+      "modes": [
+        "auto"
+      ],
+      "implementations": [
+        "0.7.0+0f97a3a41474"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "auto",
+          "rounds": 1,
+          "tokens": 32158,
+          "costUsd": 0.024859655999999997,
+          "durationMs": 59515,
+          "agentLaunches": 4,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/pagination.js",
+              "src/pagination.test.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [
+              "src/pagination.test.js"
+            ]
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "round 1: passed"
+          ],
+          "runId": "3d3e2ac7-3366-44ef-a2eb-3da86a833753"
+        }
+      ]
+    }
+  ]
+}
