@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.6.0";
+export const WORKFLOW_VERSION = "0.7.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -521,7 +521,9 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     if (gate.exitCode !== 0) {
       failures.push(`确定性门禁 \`${verifyCommand}\` 退出码 ${gate.exitCode}`);
     }
-    if (baseline) {
+    if (gate.exitCode !== 0) {
+      revertRed = "skipped: 门禁未通过，无需 revert-red";
+    } else if (baseline) {
       const revert = await runRevertRed(shell, cwd, baseline, verifyCommand);
       if (revert.skipped) {
         revertRed = `skipped: ${revert.skipped}`;
@@ -538,7 +540,7 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     } else {
       revertRed = `skipped: ${baselineSkip ?? "非 git 仓库或缺少基线"}`;
     }
-    if (revertRed !== "red-ok") {
+    if (gate.exitCode === 0 && revertRed !== "red-ok") {
       warnings.push(`revert-red 未生效（${revertRed}）：测试覆盖未经机器证明，汇报时必须说明`);
     }
   }
@@ -686,6 +688,7 @@ export const fixFlow = {
           agentBot: "code-reviewer",
           outputSchema: reviewSchema,
           timeoutMs: NODE_TIMEOUT_MS,
+          retries: 1,
         });
         const pathCheck = validateBlockers(review.blockers, cwd);
         checksRecord.reviewPaths =
@@ -768,7 +771,7 @@ export const fixFlow = {
 4. 不确定的地方写进 assumptions，不要猜成事实。`,
           { cwd, task: input.task, extra, failure: failureBlock(feedback) },
         ),
-        { label: "Diagnose", agentBot: "troubleshooter", outputSchema: diagnoseSchema, timeoutMs: NODE_TIMEOUT_MS },
+        { label: "Diagnose", agentBot: "troubleshooter", outputSchema: diagnoseSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
       );
       rootCause = `${diagnose.rootCause}\n证据：${(diagnose.evidence ?? []).join("; ")}\n修复方案：${diagnose.fixPlan}`;
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
@@ -808,7 +811,7 @@ export const fixFlow = {
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS },
+          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true });
@@ -948,7 +951,7 @@ ${input.task}${extra}
 2. 找出项目现有的约定与边界（代码风格、错误处理、状态管理方式）。
 3. 找出可运行的测试入口与命令。
 4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。`,
-          { label: "Research", agentBot: "researcher", outputSchema: researchSchema, timeoutMs: NODE_TIMEOUT_MS },
+          { label: "Research", agentBot: "researcher", outputSchema: researchSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
         log(`调研完成：${clip(research.summary, 300)}`);
       }
@@ -1018,7 +1021,7 @@ ${input.task}${extra}
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS },
+          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false });
@@ -1054,7 +1057,7 @@ ${input.task}${extra}
               verify: JSON.stringify(lastVerify),
             },
           ),
-          { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS },
+          { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         checksRecord.reviewPaths =
@@ -1092,7 +1095,7 @@ ${input.task}${extra}
 2. 只有界面行为符合需求时 pass=true；issues 写明具体现象与所在组件。`,
               { cwd, task: input.task, change: clip(changeSummary, 3000) },
             ),
-            { label: `UI ${round}`, agentBot: "ui-operator", outputSchema: uiSchema, timeoutMs: NODE_TIMEOUT_MS },
+            { label: `UI ${round}`, agentBot: "ui-operator", outputSchema: uiSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
           );
           if (!lastUi.pass) {
             feedback = `UI 验证未通过：${lastUi.summary}\n${(lastUi.issues ?? []).map((issue) => `- ${issue}`).join("\n")}`;

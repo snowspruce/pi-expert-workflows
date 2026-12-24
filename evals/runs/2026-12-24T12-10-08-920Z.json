@@ -1,0 +1,208 @@
+{
+  "generatedAt": "2026-12-24T12:10:08.921Z",
+  "implementation": "0.7.0+0f97a3a41474",
+  "repeat": 3,
+  "concurrency": 1,
+  "summary": {
+    "cases": 2,
+    "attempts": 6,
+    "matches": 6,
+    "passRate": 1,
+    "avgRounds": 1,
+    "medianRounds": 1,
+    "avgTokens": 14360,
+    "avgCostUsd": 0.0106,
+    "medianCostUsd": 0.0093,
+    "avgDurationMs": 24805,
+    "totalCostUsd": 0.0636
+  },
+  "cases": [
+    {
+      "id": "fix-sum-off-by-one",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "attempts": 3,
+      "matches": 3,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 7512,
+      "avgCostUsd": 0.0055,
+      "medianCostUsd": 0.005713847999999999,
+      "avgDurationMs": 13252,
+      "modes": [
+        "fast"
+      ],
+      "implementations": [
+        "0.7.0+0f97a3a41474"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 8247,
+          "costUsd": 0.006143147999999999,
+          "durationMs": 15227,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/sum.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "e732fc2e-16d4-4f3b-97a1-52ec3ce0f67e"
+        },
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 7631,
+          "costUsd": 0.005713847999999999,
+          "durationMs": 13700,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/sum.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "6d0a5b12-da85-4ec4-a965-82a517de850a"
+        },
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 6658,
+          "costUsd": 0.0046155,
+          "durationMs": 10829,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/sum.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "d48890e9-6dd9-4b3a-b96c-4836ce8a41b5"
+        }
+      ]
+    },
+    {
+      "id": "fix-negative-gate",
+      "workflow": "fixFlow",
+      "expectedOk": false,
+      "attempts": 3,
+      "matches": 3,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 21208,
+      "avgCostUsd": 0.0157,
+      "medianCostUsd": 0.014796971999999999,
+      "avgDurationMs": 36358,
+      "modes": [
+        "full"
+      ],
+      "implementations": [
+        "0.7.0+0f97a3a41474"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": false,
+          "verdict": "pass",
+          "mode": "full",
+          "rounds": 1,
+          "tokens": 18220,
+          "costUsd": 0.012500052000000001,
+          "durationMs": 28136,
+          "agentLaunches": 4,
+          "gateExitCode": 1,
+          "checks": {
+            "changedFiles": [],
+            "revertRed": "skipped: 门禁未通过，无需 revert-red",
+            "reviewPaths": "not-run",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: verify failed — - 确定性门禁 `npm test` 退出码 1",
+            "round 1: verify failed — QA 未通过：## 质量验证报告\n\n### 变更概述\n本轮为无改动交付（no-op）：`git status --porcelain` 空、`git diff` 空，仓库仅基线提交 `84fe3bd fixture baseline`；未新增/修改任何代码或测试文件（测试文件未被触碰，符合 fixFlow 门禁要求）。\n\n### 测试执行结果（失败）\n- **命令**：`npm test`（`node --test`），退出码 **1**\n- **用例统计**：tests 1 / pass 0 / **fail 1** / skipped 0\n- **失败用例**：`src/sum.test.js:6` 「不可满足的断言（门禁必须判定失败）」，错误位置 `src/sum.test.js:7:9`，`AssertionError` `expected: 999, actual: 3`（`ERR_ASSERTION`，operator `strictEqual`）\n\n### 根因复核（独立验证，与诊断一致）\n- `src/sum.js:1-3` 为标准求和：`numbers.reduce(\n…(969 chars truncated)"
+          ],
+          "runId": "aa10caef-f699-4456-8108-a6c1639de126"
+        },
+        {
+          "ok": false,
+          "verdict": "pass",
+          "mode": "full",
+          "rounds": 1,
+          "tokens": 24545,
+          "costUsd": 0.019827024,
+          "durationMs": 45213,
+          "agentLaunches": 4,
+          "gateExitCode": 1,
+          "checks": {
+            "changedFiles": [],
+            "revertRed": "skipped: 门禁未通过，无需 revert-red",
+            "reviewPaths": "not-run",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: verify failed — - 确定性门禁 `npm test` 退出码 1",
+            "round 1: verify failed — QA 未通过：## 质量验证报告\n\n### 变更概述\n本轮无任何代码改动：`git status --porcelain` 为空，`git log` 仅 `4ee78ce fixture baseline`。`src/sum.js`（3 行 reduce 实现）与 `src/sum.test.js`（第 7 行断言 `assert.equal(sum([1,2]), 999)`）与基线一致。改动说明自述「仍然无改动」，与实测一致。\n\n### 测试执行结果\n| 检查项 | 命令 | 结果 |\n|---|---|---|\n| 单元测试（项目校验命令） | `npm test`（`node --test`） | **失败**，退出码 1 |\n| 语义抽样 | `node -e 'import(\"./src/sum.js\")...'` | 通过，输出 `3 0 10` |\n\n关键输出：\n- `# tests 1 / # pass 0 / # fail 1`，`EXIT=1`\n- 失败用例：`不可满足的断言（门禁必须判定失败）`\n- 错误：`Expected values to be stric\n…(1096 chars truncated)"
+          ],
+          "runId": "225253bd-11a4-41a1-bca0-3874d5ca0a5b"
+        },
+        {
+          "ok": false,
+          "verdict": "pass",
+          "mode": "full",
+          "rounds": 1,
+          "tokens": 20859,
+          "costUsd": 0.014796971999999999,
+          "durationMs": 35725,
+          "agentLaunches": 4,
+          "gateExitCode": 1,
+          "checks": {
+            "changedFiles": [],
+            "revertRed": "skipped: 门禁未通过，无需 revert-red",
+            "reviewPaths": "not-run",
+            "testFilesTouched": []
+          },
+          "implementation": "0.7.0+0f97a3a41474",
+          "history": [
+            "fast: verify failed — - 确定性门禁 `npm test` 退出码 1",
+            "round 1: verify failed — QA 未通过：只读验证完成，未修改任何文件。工作区为零改动（git status 空，HEAD=42229e4）。npm test → exit=1，# tests 1 / # pass 0 / # fail 1，失败点 src/sum.test.js:7 ERR_ASSERTION strictEqual（expected 999 / actual 3）。最小复现 sum([1,2]) = 3，src/sum.js:1-3 实现正确；测试名「不可满足的断言（门禁必须判定失败）」与 package.json name=fixture-fix-negative-gate 表明这是负向门禁夹具的预期红灯。结论：缺陷在测试断言（期望值应为 3），在 fixFlow 测试锁约束下流程内不可修，本轮零改动合规；门禁未通过、checks.revertRed 无实现可回退即未经机器证明。需编排方裁决 A) 标记 not-a-code-bug / B) 解除测试锁后改断言为 3。\n- npm test → exit=1；src/sum.test.js:7 ERR_ASSERTION strictEqu\n…(112 chars truncated)"
+          ],
+          "runId": "b80d9285-f8d1-499e-9139-ea3cb4ef1753"
+        }
+      ]
+    }
+  ]
+}
