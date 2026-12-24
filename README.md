@@ -1,6 +1,6 @@
 # pi-expert-workflows
 
-「修复 / 新功能」两类高频任务的固定 workflow，跑在 [pi-extensible-workflows](https://github.com/vekexasia/pi-extensible-workflows) 上，节点绑定 `~/.pi/agent/agents/*.md` 的 agent bot。
+「修复 / 新功能 / 原生客户端剩余工作」的固定 workflow，跑在 [pi-extensible-workflows](https://github.com/vekexasia/pi-extensible-workflows) 上，节点绑定 `~/.pi/agent/agents/*.md` 的 agent bot。
 
 ## 装了什么
 
@@ -59,6 +59,30 @@ featureFlow:
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
 `implementation` 是 `版本+源码哈希12位`（当前 `0.8.0`，形如 `0.8.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
+
+## 原生客户端开发流水线（nativePipelineFlow）
+
+`functions.nativePipelineFlow`（0.9.0+）用于 pi-eink 剩余工作：按 `wave`（w1/w2/w3/all）与 `workstream`（B/I1/I2/M/Q/all）从内置任务目录选择任务，也可传自定义 `task`；每个任务执行：
+
+`专业 agent bot 实现 → qa 验证 → 确定性门禁 verifyCommand → code-reviewer 审查（blocker 路径机器核对）→ 失败回退重做最多 maxRounds 轮`
+
+- 专业 bot（源码在 `agents/`，需复制到 `~/.pi/agent/agents/`）：`native-backend-engineer`、`native-ios-ui-engineer`、`native-ios-platform-engineer`、`native-macos-engineer`、`native-qa-release`。
+- 能力门槛：`capabilities: ["apns"|"app-group"|"testflight"]`；缺能力的任务会进入 `blocked` 并使非 dryRun 结果 `ok:false`。
+- `dryRun:true` 返回计划/阻塞清单，不调用 agent。
+- `finalVerifyCommand` 在波次任务全部通过后跑一次总门禁（例如 `scripts/native_gate.sh`）。
+- 内置任务按 `docs/NATIVE_CLIENT_PLAN.md` 的 B/I1/I2/M/Q 分工；验证命令与边界见代码 `NATIVE_PIPELINE_TASKS` / `NATIVE_BOUNDARIES`。
+
+调用（本会话首次使用需 `/reload` 让扩展重新注册）：
+
+```js
+// workflow 工具
+{ name: "native-w1", script: "return await nativePipelineFlow(args)",
+  args: { wave: "w1", capabilities: [], maxRounds: 2,
+          finalVerifyCommand: "scripts/native_gate.sh" },
+  budget: { tokens: { soft: 800000, hard: 1600000 }, agentLaunches: { soft: 16, hard: 30 } } }
+```
+
+安装 bots：`mkdir -p ~/.pi/agent/agents && cp agents/native-*.md ~/.pi/agent/agents/`。
 
 ## 项目级默认值
 

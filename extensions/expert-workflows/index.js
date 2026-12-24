@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.8.0";
+export const WORKFLOW_VERSION = "0.9.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1272,11 +1272,371 @@ ${input.task}${extra}
   },
 };
 
+
+// ---------------------------------------------------------------------------
+// nativePipelineFlow — pi-eink native client 剩余工作流水线
+// ---------------------------------------------------------------------------
+
+const NATIVE_BOTS = {
+  B: "native-backend-engineer",
+  I1: "native-ios-ui-engineer",
+  I2: "native-ios-platform-engineer",
+  M: "native-macos-engineer",
+  Q: "native-qa-release",
+};
+
+const NATIVE_BOUNDARIES = {
+  B: "只改 viewer/**、extensions/eink-bridge.ts、docs/NATIVE_API_V1.md、viewer/test_*.py、scripts/gates/g1_api_e2e.py、g6_real_bridge.py、相关 CI；不改 client/**、不改现有 Web/e-ink 行为。",
+  I1: "只改 client/Apps/Shared 的 UI/卡片/Composer/Session/Settings/Localization/相关 UITests；不要改 project.yml、Info.plist、PiApp.xcodeproj、PiKit 公开接口（需要时在交付说明标记由 I2 接线）。",
+  I2: "只改 client/Apps/Shared 的平台集成文件/AppModel/PiApp/AppBackground、client/project.yml、Info.plist、nuevas扩展 target 与 xcodegen 产物；project.yml/Info.plist 由你单写者修改。",
+  M: "只改 client/Apps/Shared/MacShell.swift、PiApp.swift/HomeView 的 #if os(macOS) 部分、macOS 专属新文件与 docs/NATIVE_CLIENT_PLAN 对应状态；不得破坏 iOS build。",
+  Q: "只改 scripts/gates/**、scripts/native_gate.sh、scripts/native_device_gate.sh、client/Apps/UITests/**、docs/NATIVE_GATES.md、CHANGELOG.md 等 QA/发布资产；不修改生产业务逻辑（发现缺陷回报，由对应工作流修）。",
+};
+
+/** 内置任务清单：按 docs/NATIVE_CLIENT_PLAN.md §剩余工作分工与最优开发计划。 */
+export const NATIVE_PIPELINE_TASKS = [
+  {
+    id: "B-OPENAPI-CI", wave: "w1", workstream: "B",
+    title: "OpenAPI/JSON Schema 与原生 CI 门禁",
+    task: "为 /api/v1 补齐独立 OpenAPI/JSON Schema 契约文件与 fixture 校验测试（覆盖 devices/projects/sessions/snapshot/actions/SSE 关键字段），并添加 .github/workflows/native.yml 运行 viewer tests、ruff、PiKit swift test、iOS/macOS build；不改变现有 API 行为，保留现有 417 viewer tests 全绿。",
+    verifyCommand: "cd viewer && python3 -m unittest test_api && ruff check viewer/",
+  },
+  {
+    id: "I1-WORKFLOW-CARD", wave: "w1", workstream: "I1",
+    title: "Workflow 富卡（phase 树/点阵动画/5s/折叠）",
+    task: "将 client/Apps/Shared/CardsView.swift 的 WorkflowsCardView 对齐 Web 移动端：完整 phase 树/每条 agent 详情、3×3 点阵运行指示（原生动画，Reduce Motion 静态）、运行中时长 5s 桶、折叠与更多计数；补充/更新 XCUITest 或单元断言并在 docs/NATIVE_CLIENT_PLAN 标记状态。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-iOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath /tmp/pi-pipeline-ios CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "I1-PARITY-UI", wave: "w1", workstream: "I1",
+    title: "subagent/bg/通知卡 parity + 语法高亮 + 外部链接/相机/Files/拖放",
+    task: "逐项核对并补齐与 Web 移动端的差异：subagent/bg/background-task-notification 卡片全字段与折叠、代码块语法高亮、外部链接用系统浏览器打开、相机拍摄与 Files/拖放导入（PhotosPicker 已有）；更新对应本地化与 UITests/文档状态。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-iOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath /tmp/pi-pipeline-ios CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "I1-ADAPTIVE-A11Y", wave: "w1", workstream: "I1",
+    title: "iPad/小屏/横屏自适应 + 无障碍与视觉打磨",
+    task: "精修 iPad/小屏/横屏/分栏布局与键盘避让；补齐 VoiceOver 标签/动作、Dynamic Type 边界、对比度、Reduce Motion、触觉反馈与空态/错误态/加载细节；更新无障碍/布局 UITests 与文档状态。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-iOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath /tmp/pi-pipeline-ios CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "M-DESKTOP", wave: "w1", workstream: "M",
+    title: "macOS 侧栏/多窗口/窗口恢复/完整菜单快捷键/拖放",
+    task: "在 MacShell/PiApp/HomeView(Session) 的 macOS 分支实现 NavigationSplitView 侧栏/主从布局、多窗口与窗口恢复、工具栏、完整菜单/快捷键、焦点/硬件键盘、拖放/剪贴板；保持 iOS build 通过；不能实现的部分明确记录并更新文档状态。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-macOS -destination 'platform=macOS' -derivedDataPath /tmp/pi-pipeline-mac CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "B-APNS-PUSH", wave: "w2", workstream: "B", requires: ["apns"],
+    title: "APNs 服务端设备注册/发送/去重/静默推送",
+    task: "实现 /api/v1/devices/push 注册/注销、APNs HTTP/2 发送（读取 ~/.pi/eink/apns 配置或环境变量，不硬编码密钥）、审批/ask/后台任务完成事件去重触发、静默推送唤醒；增加 G1/单测与 docs/NATIVE_API_V1 契约；不能提供凭据时实现代码与 mock 单测并明确真机未验证。",
+    verifyCommand: "cd viewer && python3 -m unittest test_api && ruff check viewer/",
+  },
+  {
+    id: "I2-APNS-NOTIFY", wave: "w2", workstream: "I2", requires: ["apns"],
+    title: "APNs 客户端注册/权限/通知分类/静默唤醒/通知动作",
+    task: "实现 iOS UNUserNotificationCenter 权限引导、APNs 设备 token 注册到 /devices/push、通知分类与 approve/deny/stop 动作、静默推送唤醒同步、点击通知深链进会话；保证 iOS/macOS 构建并补 XCUITest/单测/文档。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-iOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath /tmp/pi-pipeline-ios CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "I2-SHARE-EXT-WIDGETS", wave: "w2", workstream: "I2", requires: ["app-group"],
+    title: "Share Extension + App Intents/主屏快捷 + Live Activities/Widgets",
+    task: "增加 Share Extension（文本/URL/图片分享进 pi 会话，App Group 共享与 piapp://compose 深链）、App Intents/主屏快捷操作、Live Activities/灵动岛与 WidgetKit（运行中状态/最近会话/快捷新建）；配置 App Group 与 xcodegen target，保证 iOS/macOS 构建并更新文档/测试。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-iOS -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' -derivedDataPath /tmp/pi-pipeline-ios CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "M-SPARKLE", wave: "w2", workstream: "M",
+    title: "Sparkle 2 自动更新 + 公证 DMG + 首启",
+    task: "集成 Sparkle 2（SPM 或 vendor）、EdDSA appcast 生成/校验脚本与首启引导、Developer ID 公证 DMG 构建脚本与文档；保证 macOS/iOS 构建通过，更新 docs/NATIVE_CLIENT_PLAN 状态。",
+    verifyCommand: "cd client && xcodegen generate && xcodebuild -project PiApp.xcodeproj -scheme PiApp-macOS -destination 'platform=macOS' -derivedDataPath /tmp/pi-pipeline-mac CODE_SIGNING_ALLOWED=NO build",
+  },
+  {
+    id: "Q-DEVICE-MATRIX", wave: "w2", workstream: "Q",
+    title: "真机矩阵/弱网/长会话压测 + 无障碍全审 + 安全审查/隐私清单",
+    task: "补充真机/G5 检查清单与自动化覆盖（中文 IME 组合输入、键盘避让、HEIC 相册选图、弱网/蜂窝切换、长会话压测、iPad/小屏、触觉），完成 VoiceOver/Dynamic Type/对比度/Reduce Motion 全审、安全审查（日志脱敏/ATS）、Privacy Manifest 与商店素材清单；更新 docs/NATIVE_GATES 未验证/已验证状态。",
+  },
+  {
+    id: "Q-TESTFLIGHT-APPSTORE", wave: "w3", workstream: "Q", requires: ["testflight"],
+    title: "TestFlight 两轮内测 + App Store 提交",
+    task: "生成 Archive/app-store-connect IPA，使用 App Store Connect API Key 上传 TestFlight，组织两轮内测修复与 App Store 元数据/隐私政策/截图提交；更新 docs/NATIVE_GATES 记录日志与版本。",
+  },
+];
+
+const nativeTaskResultSchema = objectSchema(
+  {
+    id: { type: "string" },
+    workstream: { type: "string" },
+    ok: { type: "boolean" },
+    rounds: { type: "integer" },
+    summary: { type: "string" },
+    verifySummary: { type: "string" },
+    reviewSummary: { type: "string" },
+    gateExitCode: { type: "integer" },
+    history: strings,
+  },
+  ["id", "workstream", "ok", "rounds", "history"],
+);
+
+const nativePipelineInput = objectSchema(
+  {
+    wave: { type: "string", enum: ["w1", "w2", "w3", "all"] },
+    workstream: { type: "string", enum: ["B", "I1", "I2", "M", "Q", "all"] },
+    task: { type: "string", minLength: 1 },
+    verifyCommand: { type: "string" },
+    finalVerifyCommand: { type: "string" },
+    maxRounds: { type: "integer", minimum: 1, maximum: 5 },
+    capabilities: { type: "array", items: { type: "string" } },
+    stopOnFailure: { type: "boolean" },
+    dryRun: { type: "boolean" },
+  },
+  [],
+);
+
+const nativePipelineOutput = objectSchema(
+  {
+    ok: { type: "boolean" },
+    wave: { type: "string" },
+    workstream: { type: "string" },
+    dryRun: { type: "boolean" },
+    plan: strings,
+    blocked: strings,
+    results: { type: "array", items: nativeTaskResultSchema },
+    implementation: { type: "string" },
+    history: strings,
+  },
+  ["ok", "wave", "workstream", "results", "implementation", "history"],
+);
+
+export const nativePipelineFlow = {
+  description:
+    "pi-eink 原生客户端剩余开发流水线：按 wave/workstream 从内置任务目录选择任务（或自定义 task），每个任务由对应专业 agent bot 实现 → qa 验证 → 确定性门禁 → code-reviewer 审查（路径机器核对），失败回退重做最多 maxRounds 轮；支持 capabilities 门槛（apns/app-group/testflight）、dryRun 计划与 finalVerifyCommand 波次总门禁。",
+  input: nativePipelineInput,
+  output: nativePipelineOutput,
+  async run(input, { agent, prompt, shell, phase, log, run }) {
+    const cwd = run.cwd;
+    const defaults = readProjectDefaults(cwd);
+    const wave = input.wave ?? "w1";
+    const workstream = input.workstream ?? "all";
+    const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
+    const capabilities = new Set((input.capabilities ?? []).map(String));
+    const history = [];
+    const blocked = [];
+
+    const botFor = (ws) => NATIVE_BOTS[ws] ?? "native-ios-ui-engineer";
+    let tasks;
+    if (input.task) {
+      const ws = workstream === "all" ? "I1" : workstream;
+      tasks = [{ id: "CUSTOM", wave: "custom", workstream: ws, title: "custom task", task: input.task }];
+    } else {
+      tasks = NATIVE_PIPELINE_TASKS.filter(
+        (t) => (wave === "all" || t.wave === wave) && (workstream === "all" || t.workstream === workstream),
+      );
+    }
+    if (tasks.length === 0) {
+      history.push("no tasks matched wave/workstream");
+      return { ok: true, wave, workstream, plan: [], blocked, results: [], implementation: IMPLEMENTATION, history };
+    }
+    const runnable = [];
+    for (const task of tasks) {
+      const missing = (task.requires ?? []).filter((need) => !capabilities.has(need));
+      if (missing.length > 0) {
+        blocked.push(`${task.id}: missing capability ${missing.join(",")}`);
+        continue;
+      }
+      runnable.push(task);
+    }
+    const plan = runnable.map((t) => `${t.wave}/${t.workstream}/${t.id}: ${t.title}`);
+    if (input.dryRun) {
+      return {
+        ok: true, wave, workstream, dryRun: true, plan, blocked, results: [],
+        implementation: IMPLEMENTATION, history: blocked.length ? [`blocked: ${blocked.join("; ")}`] : [],
+      };
+    }
+    if (runnable.length === 0) {
+      return {
+        ok: blocked.length === 0, wave, workstream, plan, blocked, results: [],
+        implementation: IMPLEMENTATION, history: [`blocked: ${blocked.join("; ")}`],
+      };
+    }
+
+    const results = [];
+    let allOk = blocked.length === 0;
+
+    for (const task of runnable) {
+      const ws = task.workstream;
+      const bot = task.bot ?? botFor(ws);
+      const boundaries = NATIVE_BOUNDARIES[ws] ?? "";
+      const taskVerify = input.verifyCommand ?? task.verifyCommand;
+      const engineer = agent.create({
+        name: `engineer-${task.id}`,
+        label: `${ws} engineer ${task.id}`,
+        agentBot: bot,
+        timeoutMs: NODE_TIMEOUT_MS,
+      });
+      let taskOk = false;
+      let rounds = 1;
+      let feedback = "";
+      let changeSummary = "";
+      let lastVerify;
+      let lastReview;
+      let lastGate;
+      const taskHistory = [];
+
+      for (let round = 1; round <= maxRounds; round += 1) {
+        rounds = round;
+        phase(`${task.id} implement ${round}`);
+        changeSummary = String(
+          await engineer.send(
+            prompt(
+              `你是 pi-eink 原生客户端开发流水线的实现节点，工作目录：{cwd}。
+
+工作流：{ws}；任务：{title}（{id}）
+任务说明：
+{task}
+
+文件/职责边界：
+{boundaries}
+{failure}
+要求：
+1. 先读 docs/NATIVE_CLIENT_PLAN.md §剩余工作分工与最优开发计划 与相关代码；改动必须遵守上述边界，不顺手改无关文件。
+2. 先补/更新能覆盖本次行为的测试或门禁断言（红→绿；禁止削弱既有测试/门禁），再实现功能；完成后运行你负责的验证命令，确保总门禁不被破坏。
+3. 不执行 git commit/push；不要把测试/文档写成未验证的结论；如遇缺少凭据/能力（.p8、App Group、TestFlight 等）实现可用代码与 mock 测试，并在交付说明写清“真机未验证”的具体项。
+4. 回复：改动文件清单、测试/门禁结果、未完成/未验证项、风险。`,
+              {
+                cwd,
+                ws,
+                title: task.title,
+                id: task.id,
+                task: task.task,
+                boundaries,
+                failure: failureBlock(feedback),
+              },
+            ),
+            { timeoutMs: NODE_TIMEOUT_MS },
+          ),
+        );
+
+        phase(`${task.id} verify ${round}`);
+        lastVerify = await agent(
+          prompt(
+            `你是验证节点，只读验证，不要修改代码。工作目录：{cwd}
+
+任务：{title}（{id}）
+改动说明：
+{change}
+
+要求：
+1. 运行与该改动相关的测试/构建/lint（至少覆盖新增/修改行为）；贴实际命令与关键输出。
+2. 只有真实运行且全部通过才 passed=true；不要臆测。
+3. failures 写清命令+失败要点（最多 5 条）。
+4. 补充/确认测试文件是否覆盖新行为，以及是否有未验证项。`,
+            { cwd, title: task.title, id: task.id, change: clip(changeSummary, 3000) },
+          ),
+          { label: `QA ${task.id}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+        );
+
+        let gateOk = true;
+        lastGate = undefined;
+        if (taskVerify) {
+          lastGate = await runGate(shell, taskVerify);
+          gateOk = lastGate.exitCode === 0;
+        }
+
+        phase(`${task.id} review ${round}`);
+        lastReview = await agent(
+          prompt(
+            `你是代码审查员，审查本次改动（可运行 git diff/读文件/跑轻量命令，不要修改文件）。工作目录：{cwd}
+
+任务：{title}（{id}）
+实现节点摘要：
+{change}
+
+QA 结果：
+{qa}
+
+门禁命令：{gateCommand}
+门禁结果：{gateResult}
+
+要求：检查正确性/安全性/契约/边界/测试覆盖与文档真实性；给出 pass、blockers（必须 相对路径:行号 且文件存在）、warnings、summary。`,
+            {
+              cwd,
+              title: task.title,
+              id: task.id,
+              change: clip(changeSummary, 2500),
+              qa: JSON.stringify(lastVerify),
+              gateCommand: taskVerify ?? "(none)",
+              gateResult: lastGate ? JSON.stringify({ exitCode: lastGate.exitCode, output: clip(lastGate.output, 1200) }) : "(none)",
+            },
+          ),
+          { label: `Review ${task.id}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+        );
+        const pathCheck = validateBlockers(lastReview.blockers, cwd);
+        const reviewClean = lastReview.pass && (lastReview.blockers ?? []).length === 0 && pathCheck.unresolved.length === 0;
+        if (lastVerify.passed && gateOk && reviewClean) {
+          taskOk = true;
+          taskHistory.push(`round ${round}: passed`);
+          break;
+        }
+        const lines = [buildFeedback(lastVerify, lastGate && !gateOk ? { failures: [`确定性门禁 ${taskVerify} 退出码 ${lastGate.exitCode}`] } : undefined, lastReview)];
+        if (pathCheck.unresolved.length > 0) {
+          lines.push(`审查 blocker 引用了无法核对的路径（必须写 相对路径:行号 且文件存在）：\n- ${pathCheck.unresolved.join("\n- ")}`);
+        }
+        feedback = lines.filter(Boolean).join("\n");
+        taskHistory.push(`round ${round}: failed — ${clip(feedback, 500)}`);
+        history.push(`${task.id} round ${round}: failed — ${clip(feedback, 300)}`);
+      }
+
+      const summary = taskOk ? clip(changeSummary, 1500) : `failed after ${rounds} round(s)`;
+      const result = {
+        id: task.id,
+        workstream: ws,
+        ok: taskOk,
+        rounds,
+        summary,
+        ...(lastVerify?.summary ? { verifySummary: String(lastVerify.summary) } : {}),
+        ...(lastReview?.summary ? { reviewSummary: String(lastReview.summary) } : {}),
+        ...(lastGate ? { gateExitCode: lastGate.exitCode } : {}),
+        history: taskHistory,
+      };
+      results.push(result);
+      if (!taskOk) {
+        allOk = false;
+        history.push(`${task.id}: failed`);
+        if (input.stopOnFailure ?? true) break;
+      } else {
+        log(`${task.id} passed`);
+      }
+    }
+
+    if (allOk && input.finalVerifyCommand) {
+      phase("final verify");
+      const finalGate = await runGate(shell, input.finalVerifyCommand);
+      if (finalGate.exitCode !== 0) {
+        allOk = false;
+        history.push(`final verify failed (${input.finalVerifyCommand}): ${clip(finalGate.output, 1500)}`);
+      } else {
+        history.push(`final verify passed (${input.finalVerifyCommand})`);
+      }
+    }
+    if (blocked.length > 0 && !input.dryRun) allOk = false;
+    return {
+      ok: allOk,
+      wave,
+      workstream,
+      ...(input.dryRun ? { dryRun: true } : {}),
+      plan,
+      ...(blocked.length ? { blocked } : {}),
+      results,
+      implementation: IMPLEMENTATION,
+      history,
+    };
+  },
+};
+
 export const expertWorkflowsExtension = {
   source: import.meta.url,
   version: WORKFLOW_VERSION,
   headline: "Expert fix/feature workflows with agent-bot binding",
-  functions: { fixFlow, featureFlow },
+  functions: { fixFlow, featureFlow, nativePipelineFlow },
   agentPreparationHooks: {
     agentBot: {
       priority: 10,

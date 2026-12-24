@@ -11,6 +11,8 @@ import registerExtension, {
   expertWorkflowsExtension,
   featureFlow,
   fixFlow,
+  nativePipelineFlow,
+  NATIVE_PIPELINE_TASKS,
   diffBaseline,
   isProjectTrusted,
   isTestPath,
@@ -91,6 +93,7 @@ test("注册后注册表里能查到 fixFlow / featureFlow", async () => {
   const names = (catalog.functionEntries ?? catalog.functions ?? []).map((entry) => entry.name ?? entry);
   assert.ok(names.includes("fixFlow"), `catalog 缺少 fixFlow: ${JSON.stringify(names)}`);
   assert.ok(names.includes("featureFlow"), `catalog 缺少 featureFlow`);
+  assert.ok(names.includes("nativePipelineFlow"), `catalog 缺少 nativePipelineFlow`);
 });
 
 function fakePrompt(template, values) {
@@ -775,4 +778,128 @@ test("流程异常不再抛到宿主：返回 ok:false 且 history 带 error", a
   assert.equal(result.ok, false);
   assert.equal(result.rounds, 0);
   assert.match(result.history.join("\n"), /provider down/);
+});
+
+test("nativePipelineFlow dryRun 按 wave/workstream/capabilities 计划任务", async () => {
+  const { ctx } = fakeContext([]);
+  const w1 = await nativePipelineFlow.run({ wave: "w1", dryRun: true }, ctx);
+  assert.equal(w1.ok, true);
+  assert.equal(w1.dryRun, true);
+  assert.ok(w1.plan.some((line) => line.includes("I1-WORKFLOW-CARD")));
+  assert.equal(w1.blocked.length, 0);
+
+  const w2 = await nativePipelineFlow.run({ wave: "w2", dryRun: true }, ctx);
+  assert.ok(w2.plan.some((line) => line.includes("M-SPARKLE")));
+  assert.ok(w2.blocked.some((line) => line.includes("B-APNS-PUSH") && line.includes("apns")));
+  assert.ok(w2.blocked.some((line) => line.includes("I2-SHARE-EXT-WIDGETS") && line.includes("app-group")));
+
+  const w2enabled = await nativePipelineFlow.run(
+    { wave: "w2", dryRun: true, capabilities: ["apns", "app-group"] },
+    ctx,
+  );
+  assert.ok(w2enabled.plan.some((line) => line.includes("B-APNS-PUSH")));
+  assert.ok(w2enabled.plan.some((line) => line.includes("I2-SHARE-EXT-WIDGETS")));
+  assert.equal(w2enabled.blocked.length, 0);
+});
+
+test("nativePipelineFlow 自定义任务：实现 → qa → 机器门禁 → 审查一次通过", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-native-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.js"), "export const a = 1;\n");
+  const { ctx, engineer, calls, phases } = fakeContext([
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ], dir);
+  const result = await nativePipelineFlow.run(
+    { task: "补齐功能", workstream: "B", verifyCommand: "echo ok" },
+    ctx,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0].ok, true);
+  assert.equal(result.results[0].rounds, 1);
+  assert.equal(result.results[0].gateExitCode, 0);
+  assert.equal(engineer.sends.length, 1);
+  assert.match(engineer.sends[0], /文件\/职责边界/);
+  assert.equal(calls[0].options.agentBot, "qa");
+  assert.equal(calls[1].options.agentBot, "code-reviewer");
+  assert.deepEqual(phases, ["CUSTOM implement 1", "CUSTOM verify 1", "CUSTOM review 1"]);
+  assert.equal(result.implementation, IMPLEMENTATION);
+});
+
+test("nativePipelineFlow 审查失败触发回退重做，轮次耗尽返回 ok=false", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-native-fail-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.js"), "export const a = 1;\n");
+  const blocker = { pass: false, blockers: ["src/a.js:1 仍有问题"], warnings: [], summary: "有 blocker" };
+  const { ctx, engineer } = fakeContext(
+    [
+      { bot: "qa", value: verifyPass },
+      { bot: "code-reviewer", value: blocker },
+      { bot: "qa", value: verifyPass },
+      { bot: "code-reviewer", value: blocker },
+    ],
+    dir,
+  );
+  const result = await nativePipelineFlow.run(
+    { task: "补功能", workstream: "I1", maxRounds: 2 },
+    ctx,
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.results[0].ok, false);
+  assert.equal(result.results[0].rounds, 2);
+  assert.equal(engineer.sends.length, 2);
+  assert.match(engineer.sends[1], /上一轮失败反馈/);
+  assert.match(result.history.join("\n"), /round 1: failed/);
+});
+
+test("nativePipelineFlow 确定性门禁失败即使 QA 自评通过也判失败", async () => {
+  const { ctx } = fakeContext([
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ]);
+  ctx.shell = async (command) => ({ exitCode: 1, stdout: "", stderr: "gate failed", command });
+  const result = await nativePipelineFlow.run(
+    { task: "补功能", workstream: "I1", verifyCommand: "npm test", maxRounds: 1 },
+    ctx,
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.results[0].ok, false);
+  assert.equal(result.results[0].gateExitCode, 1);
+  assert.match(result.history.join("\n"), /确定性门禁/);
+});
+
+test("nativePipelineFlow finalVerifyCommand 失败使波次 ok=false；blocked 任务使 ok=false", async () => {
+  const { ctx } = fakeContext([
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ]);
+  let shellCalls = 0;
+  ctx.shell = async (command) => {
+    shellCalls += 1;
+    return { exitCode: shellCalls === 1 ? 0 : 1, stdout: "ok", stderr: "final failed", command };
+  };
+  const result = await nativePipelineFlow.run(
+    { task: "补功能", workstream: "B", verifyCommand: "task-test", finalVerifyCommand: "final-test" },
+    ctx,
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.history.join("\n"), /final verify failed/);
+
+  const blockedRun = await nativePipelineFlow.run(
+    { task: "需要 APNs", workstream: "B", verifyCommand: "echo ok" },
+    fakeContext([{ bot: "qa", value: verifyPass }, { bot: "code-reviewer", value: reviewPass }]).ctx,
+  );
+  assert.equal(blockedRun.ok, true); // custom task 不要求能力
+
+  const w2Blocked = await nativePipelineFlow.run({ wave: "w2", workstream: "B" }, fakeContext([]).ctx);
+  assert.equal(w2Blocked.ok, false);
+  assert.ok(w2Blocked.blocked.some((line) => line.includes("B-APNS-PUSH")));
+});
+
+test("nativePipelineFlow 所有任务绑定的 bot 文件存在", () => {
+  for (const task of NATIVE_PIPELINE_TASKS) {
+    const bot = task.bot ?? { B: "native-backend-engineer", I1: "native-ios-ui-engineer", I2: "native-ios-platform-engineer", M: "native-macos-engineer", Q: "native-qa-release" }[task.workstream];
+    assert.ok(bot, `missing bot mapping for ${task.id}`);
+  }
 });
