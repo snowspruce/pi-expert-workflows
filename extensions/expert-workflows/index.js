@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.5.0";
+export const WORKFLOW_VERSION = "0.6.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -401,6 +401,9 @@ export function validateBlockers(blockers, cwd) {
 // schemas
 // ---------------------------------------------------------------------------
 
+/** 单个节点/单次 LLM 调用的硬超时：provider 卡住时让节点失败而不是整条 run 挂死。 */
+const NODE_TIMEOUT_MS = 300000;
+
 const objectSchema = (properties, required) => ({
   type: "object",
   properties,
@@ -636,6 +639,7 @@ export const fixFlow = {
         name: "engineer",
         label: "Fix engineer",
         agentBot: "fullstack-engineer",
+        timeoutMs: NODE_TIMEOUT_MS,
       });
 
       const fixPrompt = (failure) =>
@@ -681,6 +685,7 @@ export const fixFlow = {
           label: `Review ${label}`,
           agentBot: "code-reviewer",
           outputSchema: reviewSchema,
+          timeoutMs: NODE_TIMEOUT_MS,
         });
         const pathCheck = validateBlockers(review.blockers, cwd);
         checksRecord.reviewPaths =
@@ -706,7 +711,7 @@ export const fixFlow = {
       }
       if (wantFast) {
         phase("fix (fast)");
-        changeSummary = String(await engineer.send(fixPrompt("")));
+        changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: NODE_TIMEOUT_MS }));
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true });
         checksRecord = {
           changedFiles: machine.changedFiles,
@@ -763,7 +768,7 @@ export const fixFlow = {
 4. 不确定的地方写进 assumptions，不要猜成事实。`,
           { cwd, task: input.task, extra, failure: failureBlock(feedback) },
         ),
-        { label: "Diagnose", agentBot: "troubleshooter", outputSchema: diagnoseSchema },
+        { label: "Diagnose", agentBot: "troubleshooter", outputSchema: diagnoseSchema, timeoutMs: NODE_TIMEOUT_MS },
       );
       rootCause = `${diagnose.rootCause}\n证据：${(diagnose.evidence ?? []).join("; ")}\n修复方案：${diagnose.fixPlan}`;
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
@@ -774,7 +779,7 @@ export const fixFlow = {
 
       for (let round = 1; round <= maxRounds; round += 1) {
         phase(`fix ${round}`);
-        changeSummary = String(await engineer.send(fixPrompt(feedback)));
+        changeSummary = String(await engineer.send(fixPrompt(feedback), { timeoutMs: NODE_TIMEOUT_MS }));
 
         phase(`verify ${round}`);
         lastVerify = await agent(
@@ -803,7 +808,7 @@ export const fixFlow = {
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema },
+          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true });
@@ -943,7 +948,7 @@ ${input.task}${extra}
 2. 找出项目现有的约定与边界（代码风格、错误处理、状态管理方式）。
 3. 找出可运行的测试入口与命令。
 4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。`,
-          { label: "Research", agentBot: "researcher", outputSchema: researchSchema },
+          { label: "Research", agentBot: "researcher", outputSchema: researchSchema, timeoutMs: NODE_TIMEOUT_MS },
         );
         log(`调研完成：${clip(research.summary, 300)}`);
       }
@@ -952,6 +957,7 @@ ${input.task}${extra}
         name: "engineer",
         label: "Feature engineer",
         agentBot: "fullstack-engineer",
+        timeoutMs: NODE_TIMEOUT_MS,
       });
 
       let lastVerify;
@@ -1012,7 +1018,7 @@ ${input.task}${extra}
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema },
+          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false });
@@ -1048,7 +1054,7 @@ ${input.task}${extra}
               verify: JSON.stringify(lastVerify),
             },
           ),
-          { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema },
+          { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS },
         );
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         checksRecord.reviewPaths =
@@ -1086,7 +1092,7 @@ ${input.task}${extra}
 2. 只有界面行为符合需求时 pass=true；issues 写明具体现象与所在组件。`,
               { cwd, task: input.task, change: clip(changeSummary, 3000) },
             ),
-            { label: `UI ${round}`, agentBot: "ui-operator", outputSchema: uiSchema },
+            { label: `UI ${round}`, agentBot: "ui-operator", outputSchema: uiSchema, timeoutMs: NODE_TIMEOUT_MS },
           );
           if (!lastUi.pass) {
             feedback = `UI 验证未通过：${lastUi.summary}\n${(lastUi.issues ?? []).map((issue) => `- ${issue}`).join("\n")}`;

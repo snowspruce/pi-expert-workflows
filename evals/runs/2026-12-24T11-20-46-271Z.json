@@ -1,0 +1,68 @@
+{
+  "generatedAt": "2026-12-24T11:20:46.272Z",
+  "implementation": "0.6.0+4857411f3014",
+  "repeat": 1,
+  "concurrency": 1,
+  "summary": {
+    "cases": 1,
+    "attempts": 1,
+    "matches": 1,
+    "passRate": 1,
+    "avgRounds": 1,
+    "medianRounds": 1,
+    "avgTokens": 9158,
+    "avgCostUsd": 0.0072,
+    "medianCostUsd": 0.0072,
+    "avgDurationMs": 17970,
+    "totalCostUsd": 0.0072
+  },
+  "cases": [
+    {
+      "id": "fix-cache-number-key",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "attempts": 1,
+      "matches": 1,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 9158,
+      "avgCostUsd": 0.0072,
+      "medianCostUsd": 0.0072441120000000005,
+      "avgDurationMs": 17970,
+      "modes": [
+        "fast"
+      ],
+      "implementations": [
+        "0.6.0+4857411f3014"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 9158,
+          "costUsd": 0.0072441120000000005,
+          "durationMs": 17970,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/cache.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": []
+          },
+          "implementation": "0.6.0+4857411f3014",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "c718da0c-3c52-493a-b8dd-c67f5badc090"
+        }
+      ]
+    }
+  ]
+}

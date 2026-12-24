@@ -50,8 +50,9 @@ const value = (name, fallback) => {
 
 const only = value("only", "").split(",").map((id) => id.trim()).filter(Boolean);
 const repeat = Math.max(1, Number(value("repeat", "1")) || 1);
-const concurrency = Math.max(1, Number(value("concurrency", "2")) || 2);
-const timeoutMs = Number(value("timeout", "900000"));
+// 默认串行：并发多份 workflow 会触发 provider 节流，单个 attempt 可能挂几十分钟
+const concurrency = Math.max(1, Number(value("concurrency", "1")) || 1);
+const timeoutMs = Number(value("timeout", "600000"));
 const workflowHome = value("home", join(homedir(), ".pi", "workflows"));
 
 const GIT_ENV = {
@@ -134,11 +135,13 @@ function runAttempt(caseDef) {
       cwd: workDir,
       encoding: "utf8",
       timeout: timeoutMs,
+      killSignal: "SIGKILL",
       maxBuffer: 32 * 1024 * 1024,
     });
   } catch (error) {
     piRun = { status: -1, stderr: String(error) };
   }
+  const timedOut = piRun?.error?.code === "ETIMEDOUT" || piRun?.signal === "SIGKILL";
 
   const runDir = findRunDir(workDir, startedAt);
   let attempt;
@@ -146,7 +149,8 @@ function runAttempt(caseDef) {
     attempt = {
       ok: null,
       verdict: "fail",
-      error: `未找到 run 记录（pi exit=${piRun?.status}）。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
+      timedOut: Boolean(timedOut),
+      error: `${timedOut ? `attempt 超时（>${Math.round(timeoutMs / 1000)}s，已 SIGKILL）` : `未找到 run 记录（pi exit=${piRun?.status}）`}。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
     };
   } else {
     const result = readJson(join(runDir, "result.json"), undefined);
@@ -298,25 +302,42 @@ console.log(`\n记录文件：${runFile}`);
 let exitCode = 0;
 
 if (flag("update-baseline")) {
+  const freshCases = caseSummaries.map((c) => ({
+    id: c.id,
+    workflow: c.workflow,
+    expectedOk: c.expectedOk,
+    passAt1: c.passAt1,
+    avgRounds: c.avgRounds,
+    medianRounds: c.medianRounds,
+    avgTokens: c.avgTokens,
+    avgCostUsd: c.avgCostUsd,
+    medianCostUsd: c.medianCostUsd,
+  }));
+  const previous = existsSync(BASELINE) ? readJson(BASELINE, undefined) : undefined;
+  const partial = cases.length < allCases.length;
+  if (partial && previous?.schemaVersion !== 1) {
+    console.error("分块更新基线需要已有 schemaVersion=1 的 baseline.json（先用全量跑一次）");
+    process.exit(2);
+  }
+  const mergedCases = partial
+    ? [
+        ...(previous.cases ?? []).filter((base) => !freshCases.some((fresh) => fresh.id === base.id)),
+        ...freshCases,
+      ].sort((a, b) => allCases.findIndex((c) => c.id === a.id) - allCases.findIndex((c) => c.id === b.id))
+    : freshCases;
+  const complete = mergedCases.length >= allCases.length;
   const baseline = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     source: runFile,
     repeat,
-    implementation,
-    ...summary,
-    cases: caseSummaries.map((c) => ({
-      id: c.id,
-      workflow: c.workflow,
-      expectedOk: c.expectedOk,
-      passAt1: c.passAt1,
-      avgRounds: c.avgRounds,
-      medianRounds: c.medianRounds,
-      avgTokens: c.avgTokens,
-      avgCostUsd: c.avgCostUsd,
-      medianCostUsd: c.medianCostUsd,
-    })),
+    implementation: implementation ?? previous?.implementation ?? null,
+    ...(complete ? summary : previous ?? {}),
+    cases: mergedCases,
   };
+  if (!complete) {
+    console.log(`分块合并基线：本次 ${freshCases.length} 条，已合并进 ${mergedCases.length}/${allCases.length} 条（汇总字段沿用旧基线）`);
+  }
   writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 2)}\n`);
   console.log(`已写入基线：${BASELINE}`);
 } else if (existsSync(BASELINE)) {
