@@ -1,0 +1,8 @@
+{
+	"name": "fixture-feature-query-builder",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

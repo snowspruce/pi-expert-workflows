@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-invoice-rounding",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

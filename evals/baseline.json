@@ -213,6 +213,72 @@
       "avgTokens": 38254,
       "avgCostUsd": 0.0326,
       "medianCostUsd": 0.033448836
+    },
+    {
+      "id": "fix-invoice-rounding",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 11327,
+      "avgCostUsd": 0.0091,
+      "medianCostUsd": 0.009206628
+    },
+    {
+      "id": "fix-user-normalize",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 10665,
+      "avgCostUsd": 0.0078,
+      "medianCostUsd": 0.006697079999999999
+    },
+    {
+      "id": "fix-batch-cleanup",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 24686,
+      "avgCostUsd": 0.012,
+      "medianCostUsd": 0.007610460000000001
+    },
+    {
+      "id": "feature-event-bus",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 44455,
+      "avgCostUsd": 0.0274,
+      "medianCostUsd": 0.026892288
+    },
+    {
+      "id": "feature-query-builder",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 35860,
+      "avgCostUsd": 0.0283,
+      "medianCostUsd": 0.029302116
+    },
+    {
+      "id": "feature-migration-runner",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 37337,
+      "avgCostUsd": 0.0299,
+      "medianCostUsd": 0.029844671999999996
     }
   ],
   "attempts": 57,
@@ -225,5 +291,5 @@
   "medianCostUsd": 0.0152,
   "avgDurationMs": 39793,
   "totalCostUsd": 0.9002,
-  "note": "cases 分块合并：两条 case 的 passAt1 来自 v0.7.0 重跑，其余来自 v0.6.0 全量运行"
+  "note": "cases 分块合并（最近一次 6 条来自 /Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-24T12-31-13-247Z.json），汇总字段沿用上一次全量运行"
 }

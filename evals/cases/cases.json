@@ -113,5 +113,41 @@
 		"workflow": "featureFlow",
 		"expectOk": true,
 		"task": "实现 src/csv.js 的 parseCsv(text)：按行解析 CSV，支持双引号包裹字段、字段内逗号、\"\" 转义为引号；忽略末尾空行；返回二维数组。src/rows.js 的 toRows 已存在可直接配合使用。"
+	},
+	{
+		"id": "fix-invoice-rounding",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "invoiceTotal 返回了未四舍五入的浮点数（应返回两位小数）；注意计税额要按未舍入的小计计算，reportSummary 的两个字段都要两位小数。仓库已有 round2 工具（src/math.js）。"
+	},
+	{
+		"id": "fix-user-normalize",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "用户搜索对名字大小写敏感：normalizeUser 没去空白/转小写邮箱，findUsers 对名字也没有做大小写归一。按两条测试的要求跨文件修复，保持返回结构不变。"
+	},
+	{
+		"id": "fix-batch-cleanup",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/batch.js 的 runBatch 在某个任务失败时既不清理已完成的结果也不清掉后续任务。改为：全部成功时行为不变；任一 run(job) 抛错时，先用已完成结果调用 cleanup(done)，再把原错误抛出去。"
+	},
+	{
+		"id": "feature-event-bus",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/bus.js 的 createBus()：on(event, handler) 返回取消订阅函数；emit(event, payload) 按订阅顺序调用处理器并返回收集到的错误数组（单个处理器抛错不影响其它处理器）；offAll(event) 清空该事件全部订阅；未知事件 emit 不报错。不要改动测试。"
+	},
+	{
+		"id": "feature-query-builder",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/query.js 的 buildQuery(spec)：根据 {table, where, orderBy, limit, offset} 生成参数化 SELECT 与 params 数组；标识符（table/column）必须校验（只允许字母数字下划线，否则错误信息里含 table/column）、排序方向只允许 asc/desc（否则错误信息含 order）；条件运算符只用 gte（>=），其余按等值处理；没有 where/orderBy/limit 时只输出 `SELECT * FROM <table>`。"
+	},
+	{
+		"id": "feature-migration-runner",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/runner.js 的 migrate(db, migrations, targetId) 与 rollback(db, migrations, targetId)：迁移按 id 升序执行未应用的项，执行后把 id 记进 db.applied，重复执行幂等；migrate 只执行到 targetId（target 不存在或小于已应用最大 id 且无匹配时抛错，错误信息含 target）；rollback 逆序执行 down 直到只剩 targetId（含）及以下，target 不存在时抛错。迁移列表在 src/migrations.js。"
 	}
 ]
