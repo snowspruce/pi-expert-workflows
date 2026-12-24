@@ -27,7 +27,12 @@ const value = (name, fallback) => {
 };
 
 const home = value("home", join(homedir(), ".pi", "workflows"));
-const limit = Number(value("limit", "200"));
+const rawLimit = value("limit", "200");
+const limit = Number(rawLimit);
+if (!Number.isInteger(limit) || limit < 1) {
+  console.error(`--limit 需要正整数，收到：${rawLimit}`);
+  process.exit(2);
+}
 const onlyWorkflow = value("workflow", "");
 const excludePrefix = value("exclude", "");
 const asJson = hasFlag("json");
@@ -68,8 +73,8 @@ function collectRuns() {
   return runs.sort((left, right) => right.stateMtime - left.stateMtime);
 }
 
-const ROLE_LABEL = /^(.*?)\s*\d+$/;
-const normalizeRole = (label) => ROLE_LABEL.exec(label ?? "")?.[1] ?? label ?? "unknown";
+// `Verify 1` / `Review 1` / `Review fast` 都归一成角色名
+const normalizeRole = (label) => String(label ?? "unknown").replace(/\s+(fast|\d+)$/i, "");
 
 const runs = collectRuns()
   .filter((run) => !onlyWorkflow || run.summary.workflowName === onlyWorkflow)
@@ -125,13 +130,15 @@ for (const run of runs) {
   }
 
   for (const line of result?.history ?? []) {
-    if (/\bpassed\b/.test(line)) continue;
+    // 只统计真正的失败行（warn/降级/回滚等不算失败；含 "passed" 字样的失败摘要也不会被误过滤）
+    const failed = /^(round \d+:|fast:)\s*.*\bfailed\b/.test(line);
+    if (!failed) continue;
     const reason = line
-      .replace(/^round \d+:\s*/, "")
-      .replace(/—.*$/, "")
+      .replace(/^(round \d+:|fast:)\s*/, "")
+      .replace(/^[^—]*failed\s*—\s*/, "")
       .replace(/\s+/g, " ")
       .trim();
-    const label = `${reason}${line.includes("verify failed") ? " (verify)" : line.includes("review blockers") ? " (review)" : line.includes("ui failed") ? " (ui)" : ""}`;
+    const label = `${reason.slice(0, 120) || line.slice(0, 120)}${line.includes("verify failed") ? " (verify)" : line.includes("review failed") ? " (review)" : line.includes("ui failed") ? " (ui)" : ""}`;
     failures.set(label, (failures.get(label) ?? 0) + 1);
   }
 

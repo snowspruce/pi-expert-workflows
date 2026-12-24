@@ -57,7 +57,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（如 `0.2.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.8.0`，形如 `0.8.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 项目级默认值
@@ -98,12 +98,12 @@ featureFlow:
 npm test
 ```
 
-16 条用例：bot markdown 解析、准备钩子的注入与权限限制、注册表可见性、两条 workflow 的门禁与回退循环（假 agent / 假 shell 驱动）、implementation 版本记录、项目默认值读取与覆盖。
+38 条用例（`npm test`，自带 fixture bot，不依赖本机 `~/.pi/agent/agents`，干净环境/CI 可直接跑）：bot markdown 解析（含 YAML flow/block 的 tools）、准备钩子注入与权限限制、注册表可见性、门禁与回退循环（假 agent / 假 shell / 真 git 仓库）、测试锁与删除检测、控制文件与 `.pi` 配置锁定、revert-red（含 unreliable）、validateBlockers 行号与越界、项目默认值、implementation 版本记录。
 
 ## 金标评估（回归门禁）
 
 ```sh
-npm run eval                              # 跑全部 19 条 case，写 evals/runs/<时间戳>.json，与 baseline 比对
+npm run eval                              # 跑全部 25 条 case，写 evals/runs/<时间戳>.json，与 baseline 比对
 node scripts/eval.mjs --repeat=3          # 每条跑 3 次：pass@1 + 轮数方差
 node scripts/eval.mjs --only=fix-cache-number-key --concurrency=1
 node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json
@@ -115,7 +115,8 @@ node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json
 - 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks/revertRed/implementation/history`
 - 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
 - 负例语义：`expectOk=false` 的 case 必须同时满足 `ok=false` 且（门禁退出码非 0 或 `history` 非空），崩溃/超时导致的空失败不算通过
-- 夹具 case 一览（19 条）：`fix-*` 10 条（含多文件深合并、异步顺序、不可变排序、`fix-negative-gate` 必须失败）+ `feature-*` 9 条（schema 校验、TTL cache、分页、CSV 解析等）
+- 夹具 case 一览（25 条）：`fix-*` 14 条 + `feature-*` 11 条（含 `fix-negative-gate` 必须失败；多文件深合并、异步顺序、不可变排序、事件总线、SQL 构造、迁移执行器等）
+- 骨架说明：`evals/baseline.json` 当前是分块合并产物（`stale: true`），汇总级阈值会自动跳过，只做逐 case 回归；跑一次全量 `npm run eval -- --update-baseline` 后 `stale` 清除、汇总阈值恢复
 
 ## 回顾报告（历史 run 汇总）
 

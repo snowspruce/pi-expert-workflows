@@ -19,7 +19,7 @@
  * - 平均成本超基线 35% / 平均轮数比基线高 0.5 → 回归
  * 基线本身 passRate 可以 < 1（能力 backlog），不因此判失败。
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -41,18 +41,63 @@ const FIXTURES = join(ROOT, "evals", "fixtures");
 const RUNS_DIR = join(ROOT, "evals", "runs");
 const BASELINE = join(ROOT, "evals", "baseline.json");
 
-const args = process.argv.slice(2);
-const flag = (name) => args.includes(`--${name}`);
-const value = (name, fallback) => {
-  const hit = args.find((arg) => arg.startsWith(`--${name}=`));
-  return hit ? hit.slice(name.length + 3) : fallback;
+// 严格参数解析：未知/缺值直接退出，避免拼错时静默按全量跑（费钱）
+const BOOL_FLAGS = new Set(["update-baseline", "keep"]);
+const VALUE_FLAGS = new Set(["only", "repeat", "concurrency", "timeout", "home"]);
+const flags = new Set();
+const values = {};
+{
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const eq = arg.indexOf("=");
+    const name = arg.startsWith("--") ? (eq >= 0 ? arg.slice(2, eq) : arg.slice(2)) : null;
+    if (!name) {
+      console.error(`未知参数：${arg}`);
+      process.exit(2);
+    }
+    if (BOOL_FLAGS.has(name)) {
+      if (eq >= 0) {
+        console.error(`--${name} 不接受值`);
+        process.exit(2);
+      }
+      flags.add(name);
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name)) {
+      console.error(`未知参数：--${name}`);
+      process.exit(2);
+    }
+    let val;
+    if (eq >= 0) val = arg.slice(eq + 1);
+    else {
+      val = argv[++i];
+      if (val === undefined || val.startsWith("--")) {
+        console.error(`--${name} 缺少值`);
+        process.exit(2);
+      }
+    }
+    values[name] = val;
+  }
+}
+const flag = (name) => flags.has(name);
+const value = (name, fallback) => values[name] ?? fallback;
+const positiveInt = (name, fallback, { min = 1 } = {}) => {
+  const raw = value(name, undefined);
+  if (raw === undefined) return fallback;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < min) {
+    console.error(`--${name} 需要整数（>=${min}），收到：${raw}`);
+    process.exit(2);
+  }
+  return num;
 };
 
 const only = value("only", "").split(",").map((id) => id.trim()).filter(Boolean);
-const repeat = Math.max(1, Number(value("repeat", "1")) || 1);
+const repeat = positiveInt("repeat", 1);
 // 默认串行：并发多份 workflow 会触发 provider 节流，单个 attempt 可能挂几十分钟
-const concurrency = Math.max(1, Number(value("concurrency", "1")) || 1);
-const timeoutMs = Number(value("timeout", "600000"));
+const concurrency = positiveInt("concurrency", 1);
+const timeoutMs = positiveInt("timeout", 600000);
 const workflowHome = value("home", join(homedir(), ".pi", "workflows"));
 
 const GIT_ENV = {
@@ -107,8 +152,33 @@ function readJson(path, fallback) {
   }
 }
 
+/** 异步跑 pi（spawn 才能让 --concurrency 真正并行；超时用 SIGKILL）。 */
+function runPi(prompt, cwd, timeout) {
+  return new Promise((resolve) => {
+    const child = spawn("pi", ["-p", "--no-session", prompt], { cwd, env: process.env });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ ...result, stdout, stderr, timedOut });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeout);
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", (error) => finish({ status: -1, signal: null, error }));
+    child.on("close", (code, signal) => finish({ status: code, signal }));
+  });
+}
+
 /** 跑一次 case 的一次 attempt。 */
-function runAttempt(caseDef) {
+async function runAttempt(caseDef) {
   const fixture = join(FIXTURES, caseDef.id);
   if (!existsSync(fixture)) throw new Error(`缺少夹具：${fixture}`);
   const workDir = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), `pi-wf-eval-${caseDef.id}-`)));
@@ -129,19 +199,8 @@ function runAttempt(caseDef) {
     `跑完后只回复 DONE，不要自己改代码，不要解释。`;
 
   const startedAt = Date.now();
-  let piRun;
-  try {
-    piRun = spawnSync("pi", ["-p", "--no-session", prompt], {
-      cwd: workDir,
-      encoding: "utf8",
-      timeout: timeoutMs,
-      killSignal: "SIGKILL",
-      maxBuffer: 32 * 1024 * 1024,
-    });
-  } catch (error) {
-    piRun = { status: -1, stderr: String(error) };
-  }
-  const timedOut = piRun?.error?.code === "ETIMEDOUT" || piRun?.signal === "SIGKILL";
+  const piRun = await runPi(prompt, workDir, timeoutMs);
+  const timedOut = piRun.timedOut || piRun.signal === "SIGKILL" || piRun.status === -1;
 
   const runDir = findRunDir(workDir, startedAt);
   let attempt;
@@ -249,6 +308,13 @@ if (cases.length === 0) {
   process.exit(2);
 }
 
+// 夹具预检：缺夹具直接退出，不在烧了 LLM 之后才炸
+const missingFixtures = cases.filter((c) => !existsSync(join(FIXTURES, c.id)));
+if (missingFixtures.length > 0) {
+  console.error(`缺少夹具：${missingFixtures.map((c) => c.id).join(", ")}`);
+  process.exit(2);
+}
+
 const jobs = [];
 for (const caseDef of cases) for (let i = 0; i < repeat; i += 1) jobs.push({ caseDef, index: i });
 const attemptsByCase = new Map(cases.map((c) => [c.id, new Array(repeat).fill(null)]));
@@ -258,7 +324,12 @@ async function worker() {
   while (next < jobs.length) {
     const job = jobs[next];
     next += 1;
-    const attempt = runAttempt(job.caseDef);
+    let attempt;
+    try {
+      attempt = await runAttempt(job.caseDef);
+    } catch (error) {
+      attempt = { ok: null, verdict: "fail", error: `attempt 异常：${String(error?.message ?? error)}` };
+    }
     attemptsByCase.get(job.caseDef.id)[job.index] = attempt;
     const parts = [
       attempt.verdict.toUpperCase(),
@@ -271,6 +342,19 @@ async function worker() {
     ].filter(Boolean);
     console.log(`▶ ${job.caseDef.id}#${job.index + 1} (${job.caseDef.workflow}) … ${parts.join("  ")}`);
     if (attempt.error) console.log(`  ${attempt.error.split("\n")[0]}`);
+    writePartial();
+  }
+}
+
+const PARTIAL_FILE = join(RUNS_DIR, `.partial-${process.pid}.json`);
+function writePartial() {
+  try {
+    const doneCases = cases
+      .map((caseDef) => aggregateCase(caseDef, attemptsByCase.get(caseDef.id).filter(Boolean)))
+      .filter((c) => c.attempts > 0);
+    writeFileSync(PARTIAL_FILE, `${JSON.stringify({ generatedAt: new Date().toISOString(), partial: true, cases: doneCases }, null, 2)}\n`);
+  } catch {
+    // 落盘失败不影响主流程
   }
 }
 
@@ -327,15 +411,18 @@ if (flag("update-baseline")) {
     : freshCases;
   // 只有「全量跑」才覆盖汇总字段；分块合并只更新 cases，汇总沿用旧基线
   const complete = !partial && mergedCases.length >= allCases.length;
+  // 先把旧基线展开、再写本次元数据：避免旧值把 generatedAt/source/implementation 覆盖回去
   const baseline = {
+    ...(partial ? previous ?? {} : {}),
+    ...(complete ? summary : {}),
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     source: runFile,
     repeat,
     implementation: implementation ?? previous?.implementation ?? null,
-    ...(complete ? summary : previous ?? {}),
+    stale: partial,
+    ...(partial ? { note: `cases 分块合并（最近一次 ${freshCases.length} 条来自 ${runFile}），汇总字段沿用上一次全量运行，stale=true` } : {}),
     cases: mergedCases,
-    ...(partial ? { note: `cases 分块合并（最近一次 ${freshCases.length} 条来自 ${runFile}），汇总字段沿用上一次全量运行` } : {}),
   };
   if (!complete) {
     console.log(`分块合并基线：本次 ${freshCases.length} 条，已合并进 ${mergedCases.length}/${allCases.length} 条（汇总字段沿用旧基线）`);
@@ -356,10 +443,10 @@ if (flag("update-baseline")) {
         regressions.push(`${base.id} 回归：pass@1 ${base.passAt1} → ${now.passAt1}`);
       }
     }
-    // 汇总级阈值只在全量运行时比较：子集跑的均值/中位数与全量基线不可比
-    const fullRun = cases.length === allCases.length;
+    // 汇总级阈值只在全量运行、且基线汇总未失真（非分块合并产物）时比较
+    const fullRun = cases.length === allCases.length && baseline.stale !== true;
     if (!fullRun) {
-      console.log(`\n子集运行（${cases.length}/${allCases.length} 条）：只做逐 case 回归比对，跳过汇总阈值`);
+      console.log(`\n跳过汇总阈值（原因：${cases.length < allCases.length ? "子集运行" : "基线汇总 stale"}），只做逐 case 回归比对`);
     }
     if (fullRun && summary.passRate < baseline.passRate - 0.1) {
       regressions.push(`通过率下降超过 0.10：${baseline.passRate} → ${summary.passRate}`);

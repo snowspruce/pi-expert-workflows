@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-24T12:10:08.922Z",
-  "source": "evals/runs/2026-12-24T12-06-43-473Z.json",
+  "source": "evals/runs/2026-12-24T12-06-43-473Z.json（19 条全量汇总）+ 分块合并的 6 条",
   "repeat": 3,
-  "implementation": "0.7.0（fix-sum-off-by-one / fix-negative-gate 两条按 v0.7 重跑合并；汇总字段来自 v0.6.0 全量 57 attempts）",
+  "implementation": "0.8.0（cases 为混合来源，需全量重跑刷新 baseline）",
   "cases": [
     {
       "id": "fix-sum-off-by-one",
@@ -291,5 +291,6 @@
   "medianCostUsd": 0.0152,
   "avgDurationMs": 39793,
   "totalCostUsd": 0.9002,
-  "note": "cases 分块合并（最近一次 6 条来自 /Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-24T12-31-13-247Z.json），汇总字段沿用上一次全量运行"
+  "note": "cases 25 条分别来自 v0.6.0 全量（19 条）与 v0.7.0 分块重跑（6 条合并）；顶层汇总字段来自 19 条集，stale=true → 汇总阈值比对会自动跳过，需跑一次全量 eval --update-baseline 刷新",
+  "stale": true
 }

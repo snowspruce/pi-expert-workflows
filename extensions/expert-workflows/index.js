@@ -28,6 +28,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -36,7 +37,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.7.0";
+export const WORKFLOW_VERSION = "0.8.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -71,8 +72,17 @@ export function isProjectTrusted(cwd, agentDir = defaultAgentDir()) {
   if (!trust || typeof trust !== "object") return false;
   return Object.entries(trust).some(([path, value]) => {
     if (value !== true || typeof path !== "string" || !path) return false;
-    const prefix = path.endsWith("/") ? path : `${path}/`;
-    return candidate === path || candidate.startsWith(prefix);
+    const prefixes = [path];
+    try {
+      const real = realpathSync(path);
+      if (real !== path) prefixes.push(real);
+    } catch {
+      // 路径不存在时按原串比较
+    }
+    return prefixes.some((entry) => {
+      const prefix = entry.endsWith("/") ? entry : `${entry}/`;
+      return candidate === entry || candidate.startsWith(prefix);
+    });
   });
 }
 
@@ -108,13 +118,31 @@ export function parseBotMarkdown(text) {
   const frontmatter = match ? match[1] : "";
   const body = (match ? text.slice(match[0].length) : text).trim();
   let tools = [];
-  for (const line of frontmatter.split(/\r?\n/)) {
-    const parsed = /^tools:\s*(.*)$/.exec(line.trim());
-    if (parsed) {
-      tools = parsed[1]
+  const lines = frontmatter.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const parsed = /^tools:\s*(.*)$/.exec(lines[i].trim());
+    if (!parsed) continue;
+    const inline = parsed[1].trim();
+    if (inline.startsWith("[")) {
+      // YAML flow：tools: [read, bash]
+      tools = inline
+        .replace(/^\[|\]$/g, "")
+        .split(",")
+        .map((item) => item.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+    } else if (inline !== "") {
+      tools = inline
         .split(/[,\s]+/)
         .map((item) => item.trim())
         .filter(Boolean);
+    } else {
+      // YAML block list：tools: 换行 + "- item" 列表
+      tools = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const item = /^\s*-\s*(\S+)\s*$/.exec(lines[j]);
+        if (!item) break;
+        tools.push(item[1].replace(/^["']|["']$/g, ""));
+      }
     }
   }
   return { body, tools };
@@ -191,6 +219,19 @@ const TEST_PATH = new RegExp(
 );
 export const isTestPath = (path) => TEST_PATH.test(path);
 
+/** 控制“测试怎么跑/审查怎么审”的配置文件：fixFlow 下不得被实现节点改动。 */
+const CONTROL_PATH = new RegExp(
+  [
+    "(^|/)(package\\.json|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|conftest\\.py|pytest\\.ini|tox\\.ini)$",
+    "(^|/)(jest|vitest|karma|playwright|mocha|ava)\\.config\\.[cm]?[jt]s$",
+    "(^|/)\\.mocharc\\.[a-z]+$",
+  ].join("|"),
+);
+export const isControlPath = (path) => CONTROL_PATH.test(path);
+
+/** 项目级 workflow 配置与项目级 bot 定义：任何流程内都不得被改动（防止自己改审查提示词）。 */
+export const isWorkflowConfigPath = (path) => /(^|\/)\.pi\/(agents\/.*|expert-workflows\.json)$/.test(path);
+
 /** 列出仓库文件（tracked + untracked，排除 gitignore）；不是 git 仓库返回 undefined。 */
 export function repoFiles(cwd) {
   try {
@@ -228,36 +269,41 @@ export function snapshotBaseline(cwd, files, limits = BASELINE_LIMITS) {
   }
   const dir = mkdtempSync(join(tmpdir(), "pi-wf-baseline-"));
   const hashes = new Map();
+  const unreadable = [];
   let bytes = 0;
   for (const rel of files) {
     const src = join(cwd, rel);
     try {
       const stat = statSync(src);
       if (!stat.isFile()) continue;
-      bytes += stat.size;
+      const buffer = readFileSync(src);
+      bytes += buffer.length;
       if (bytes > limits.maxBytes) {
         rmSync(dir, { recursive: true, force: true });
         return { skipped: `repo too large (>${Math.round(limits.maxBytes / 1024 / 1024)}MB)` };
       }
       const dest = join(dir, rel);
       mkdirSync(dirname(dest), { recursive: true });
-      cpSync(src, dest);
-      hashes.set(rel, createHash("sha256").update(readFileSync(src)).digest("hex"));
+      writeFileSync(dest, buffer);
+      hashes.set(rel, createHash("sha256").update(buffer).digest("hex"));
     } catch {
-      // 读不到的文件（悬空符号链接等）跳过
+      unreadable.push(rel);
     }
   }
-  return { dir, files: [...hashes.keys()], hashes };
+  return { dir, files: [...hashes.keys()], hashes, unreadable };
 }
 
-/** 把工作区非测试文件恢复成基线状态（删掉新增非测试文件），用于 fast 失败升级前回滚。 */
+/** 把工作区恢复成基线状态（含测试文件；删掉新增文件），用于 fast 失败升级前回滚。 */
 export function restoreBaseline(cwd, baseline) {
   const restored = [];
   const removed = [];
   const current = repoFiles(cwd) ?? [];
+  const unreadable = new Set(baseline.unreadable ?? []);
   for (const rel of current) {
     const baseHash = baseline.hashes.get(rel);
     if (baseHash === undefined) {
+      // 基线里读不到的文件视为「未知」，不能当成新增文件删掉
+      if (unreadable.has(rel)) continue;
       try {
         rmSync(join(cwd, rel), { force: true });
         removed.push(rel);
@@ -290,13 +336,18 @@ export function diffBaseline(cwd, baseline) {
   const removed = [];
   for (const rel of current) {
     const hash = fileHash(join(cwd, rel));
-    if (hash === null) continue;
+    if (hash === null) {
+      // tracked 但已被删除：git ls-files 仍会列出它，必须判成 removed
+      if (baseline.hashes.has(rel)) removed.push(rel);
+      continue;
+    }
     const baseHash = baseline.hashes.get(rel);
-    if (baseHash === undefined) added.push(rel);
-    else if (baseHash !== hash) changed.push(rel);
+    if (baseHash === undefined) {
+      if (!(baseline.unreadable ?? []).includes(rel)) added.push(rel);
+    } else if (baseHash !== hash) changed.push(rel);
   }
   for (const rel of baseline.files) {
-    if (!currentSet.has(rel)) removed.push(rel);
+    if (!currentSet.has(rel) && !removed.includes(rel)) removed.push(rel);
   }
   return { changed, added, removed };
 }
@@ -306,7 +357,8 @@ const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 async function runVerifyIn(shell, dir, verifyCommand) {
   const result = await shell(`cd ${shellQuote(dir)} && ${verifyCommand}`, { timeoutMs: 600000 });
   return {
-    exitCode: result.exitCode,
+    // exitCode 可能为 null（被信号杀死）：保留 null 让调用方按 unreliable 处理
+    exitCode: result.exitCode ?? null,
     output: clip([result.stdout, result.stderr].filter(Boolean).join("\n"), 2000),
   };
 }
@@ -363,7 +415,7 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       const hadBaseline = baseline.hashes.has(rel);
       // 测试：用当前版本；非测试：用基线版本；基线没有的非测试新文件：丢弃（属于实现）
       const src = isTest ? join(cwd, rel) : hadBaseline ? join(baseline.dir, rel) : undefined;
-      if (!src) continue;
+      if (!src || !existsSync(src)) continue;
       const dest = join(revertDir, rel);
       mkdirSync(dirname(dest), { recursive: true });
       cpSync(src, dest);
@@ -385,13 +437,34 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
 
 const BLOCKER_PATH = /([A-Za-z0-9_@./\\-]+\.[A-Za-z0-9]+):(\d+)/;
 
-/** 审查 blocker 的 `路径:行号` 机器核对：文件不存在或没写路径都算未核对。 */
+/** 审查 blocker 的 `路径:行号` 机器核对：必须在仓库内、文件存在且行号不越界。 */
 export function validateBlockers(blockers, cwd) {
   const unresolved = [];
   let resolved = 0;
+  let root;
+  try {
+    root = realpathSync(cwd);
+  } catch {
+    root = cwd;
+  }
   for (const blocker of blockers ?? []) {
     const match = BLOCKER_PATH.exec(String(blocker));
-    if (match && existsSync(join(cwd, match[1]))) resolved += 1;
+    let ok = false;
+    if (match) {
+      const filePath = join(cwd, match[1]);
+      const line = Number(match[2]);
+      try {
+        const real = realpathSync(filePath);
+        const inside = real === root || real.startsWith(root.endsWith("/") ? root : `${root}/`);
+        if (inside && statSync(filePath).isFile() && line >= 1) {
+          const lines = readFileSync(filePath, "utf8").split("\n").length;
+          ok = line <= lines;
+        }
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) resolved += 1;
     else unresolved.push(clip(String(blocker), 200));
   }
   return { total: (blockers ?? []).length, resolved, unresolved };
@@ -477,6 +550,7 @@ const checksSchema = objectSchema(
   {
     changedFiles: strings,
     testFilesTouched: strings,
+    controlFilesTouched: strings,
     revertRed: { type: "string" },
     reviewPaths: { type: "string" },
   },
@@ -496,24 +570,42 @@ const failureBlock = (feedback) =>
 
 async function runGate(shell, command) {
   const result = await shell(command, { timeoutMs: 600000 });
-  const output = clip([result.stdout, result.stderr].filter(Boolean).join("\n"), 3000);
-  return { command, exitCode: result.exitCode, output };
+  const raw = result.exitCode;
+  const output = clip(
+    [result.stdout, result.stderr, raw === null || raw === undefined ? "(terminated by signal)" : ""]
+      .filter(Boolean)
+      .join("\n"),
+    3000,
+  );
+  // exitCode 可能是 null（信号杀死）：归一成 -1，避免 outputSchema 校验失败整条 run 丢诊断
+  return { command, exitCode: typeof raw === "number" ? raw : -1, output };
 }
 
-/** 机器核对：测试文件锁定 + 确定性门禁 + revert-red。 */
-async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests }) {
+/** 机器核对：测试文件锁定 + 控制文件锁定 + 确定性门禁 + revert-red。 */
+async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false }) {
   const failures = [];
   const warnings = [];
   let gate;
   let revertRed = "not-run";
   let testFilesTouched = [];
+  let controlFilesTouched = [];
   let changedFiles = [];
   if (baseline) {
     const diff = diffBaseline(cwd, baseline);
     changedFiles = [...new Set([...diff.changed, ...diff.added, ...diff.removed])].sort();
     testFilesTouched = changedFiles.filter(isTestPath);
+    controlFilesTouched = changedFiles.filter(isControlPath);
+    const workflowConfigTouched = changedFiles.filter(isWorkflowConfigPath);
     if (lockTests && testFilesTouched.length > 0) {
       failures.push(`测试文件被改动（禁止改测试，只能改实现）：${testFilesTouched.join(", ")}`);
+    }
+    if (lockControl && controlFilesTouched.length > 0) {
+      failures.push(`测试控制文件被改动（package.json/测试配置等禁止改）：${controlFilesTouched.join(", ")}`);
+    } else if (!lockControl && controlFilesTouched.length > 0) {
+      warnings.push(`测试控制文件被改动（需人工确认未削弱门禁）：${controlFilesTouched.join(", ")}`);
+    }
+    if (workflowConfigTouched.length > 0) {
+      failures.push(`workflow 配置/项目级 bot 被改动（禁止在 run 内改写自身配置）：${workflowConfigTouched.join(", ")}`);
     }
   }
   if (verifyCommand) {
@@ -534,6 +626,8 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
         failures.push(
           `revert-red 未变红：把实现改动回退到基线后测试仍然通过，说明测试没有覆盖这次改动（输出：${revert.output}）`,
         );
+      } else if (revert.exitCode === null || revert.exitCode === undefined) {
+        revertRed = "unreliable: revert-red 测试命令被信号终止，无法判定";
       } else {
         revertRed = "red-ok";
       }
@@ -544,7 +638,16 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
       warnings.push(`revert-red 未生效（${revertRed}）：测试覆盖未经机器证明，汇报时必须说明`);
     }
   }
-  return { verified: failures.length === 0, failures, warnings, gate, revertRed, testFilesTouched, changedFiles };
+  return {
+    verified: failures.length === 0,
+    failures,
+    warnings,
+    gate,
+    revertRed,
+    testFilesTouched,
+    controlFilesTouched,
+    changedFiles,
+  };
 }
 
 function buildFeedback(verify, checks, review) {
@@ -556,6 +659,9 @@ function buildFeedback(verify, checks, review) {
   for (const failure of checks?.failures ?? []) lines.push(`- ${failure}`);
   for (const warning of checks?.warnings ?? []) lines.push(`- 提醒：${warning}`);
   if (review) {
+    if (review.summary && (review.pass === false || (review.blockers ?? []).length > 0)) {
+      lines.push(`审查结论：${review.summary}`);
+    }
     if (review.blockers?.length) {
       lines.push("审查 Blockers：");
       for (const blocker of review.blockers) lines.push(`- ${blocker}`);
@@ -634,7 +740,7 @@ export const fixFlow = {
     let feedback = "";
     let rootCause = "";
     let changeSummary = "";
-    let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [] };
+    let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
 
     try {
       const engineer = agent.create({
@@ -715,12 +821,13 @@ export const fixFlow = {
       if (wantFast) {
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: NODE_TIMEOUT_MS }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
           reviewPaths: "not-run",
           testFilesTouched: machine.testFilesTouched,
+          controlFilesTouched: machine.controlFilesTouched ?? [],
         };
         for (const warning of machine.warnings ?? []) history.push(`warn: ${warning}`);
         if (machine.verified) {
@@ -814,12 +921,13 @@ export const fixFlow = {
           { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
           reviewPaths: "not-run",
           testFilesTouched: machine.testFilesTouched,
+          controlFilesTouched: machine.controlFilesTouched ?? [],
         };
         for (const warning of machine.warnings ?? []) history.push(`warn: ${warning}`);
         lastGate = machine.gate;
@@ -867,6 +975,17 @@ export const fixFlow = {
         checks: checksRecord,
         implementation: IMPLEMENTATION,
         history,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        mode,
+        rounds: 0,
+        rootCause: rootCause || "(流程异常中止，未完成诊断)",
+        ...(changeSummary ? { changeSummary } : {}),
+        checks: checksRecord,
+        implementation: IMPLEMENTATION,
+        history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
     } finally {
       if (baseline) rmSync(baseline.dir, { recursive: true, force: true });
@@ -926,7 +1045,7 @@ export const featureFlow = {
     const history = [];
     let feedback = "";
     let changeSummary = "";
-    let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [] };
+    let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
     let research;
 
     // fast 需要 verifyCommand，否则跳过调研换来的只是无门禁流程
@@ -1024,12 +1143,13 @@ ${input.task}${extra}
           { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
           reviewPaths: "not-run",
           testFilesTouched: machine.testFilesTouched,
+          controlFilesTouched: machine.controlFilesTouched ?? [],
         };
         for (const warning of machine.warnings ?? []) history.push(`warn: ${warning}`);
         lastGate = machine.gate;
@@ -1136,6 +1256,17 @@ ${input.task}${extra}
         checks: checksRecord,
         implementation: IMPLEMENTATION,
         history,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        mode: effectiveMode,
+        rounds: 0,
+        ...(changeSummary ? { changeSummary } : {}),
+        ...(research ? { research } : {}),
+        checks: checksRecord,
+        implementation: IMPLEMENTATION,
+        history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
     } finally {
       if (baseline) rmSync(baseline.dir, { recursive: true, force: true });

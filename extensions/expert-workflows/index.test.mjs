@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,12 +20,24 @@ import registerExtension, {
   readProjectDefaults,
   repoFiles,
   resolveBotFile,
+  isControlPath,
+  isWorkflowConfigPath,
   runRevertRed,
   snapshotBaseline,
   validateBlockers,
 } from "./index.js";
 
-const AGENT_DIR = join(homedir(), ".pi", "agent");
+// 测试自带 fixture bots，不依赖本机 ~/.pi/agent/agents（否则 CI/干净机器必红）
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "wf-agentdir-"));
+mkdirSync(join(AGENT_DIR, "agents"), { recursive: true });
+writeFileSync(
+  join(AGENT_DIR, "agents", "code-reviewer.md"),
+  "---\nname: code-reviewer\ntools: read, grep, find, bash\n---\n# 代码审查员\n审查代码变更。\n",
+);
+writeFileSync(
+  join(AGENT_DIR, "agents", "qa.md"),
+  "---\nname: qa\ntools: read, bash, grep, find\n---\n# QA\n运行测试验证。\n",
+);
 
 test("parseBotMarkdown 读取 frontmatter tools 与正文", () => {
   const text = "---\nname: qa\ntools: read, bash, grep\ndescription: x\n---\n# Role\n验收。\n";
@@ -124,7 +136,7 @@ function fakeContext(script, cwd = "/tmp/repo") {
 const diagnose = { rootCause: "f() 用了未初始化的缓存", evidence: ["a/b.js:12"], fixPlan: "初始化缓存" };
 const verifyFail = { passed: false, summary: "测试失败", failures: ["node --test: 1 failing"] };
 const verifyPass = { passed: true, summary: "测试通过", failures: [] };
-const reviewFail = { pass: false, blockers: ["a/b.js:12 缓存仍会被跳过"], warnings: [], summary: "存在 blocker" };
+const reviewFail = { pass: false, blockers: ["a/b.js:1 缓存仍会被跳过"], warnings: [], summary: "存在 blocker" };
 const reviewPass = { pass: true, blockers: [], warnings: [], summary: "通过" };
 
 test("fixFlow：验证失败 → 回退重做 → 通过", async () => {
@@ -162,7 +174,7 @@ test("fixFlow：审查 blocker 触发回退；轮次耗尽返回 ok=false", asyn
   assert.equal(result.ok, false);
   assert.equal(result.rounds, 2);
   assert.equal(engineer.sends.length, 2);
-  assert.match(engineer.sends[1], /a\/b\.js:12/);
+  assert.match(engineer.sends[1], /a\/b\.js:1/);
   assert.equal(result.history.length, 2);
   assert.match(result.history[0], /review failed/);
   assert.match(result.checks.reviewPaths, /^ok\(1\/1\)$/);
@@ -664,4 +676,103 @@ test("fixFlow：fast 失败升级全流程前把文件回滚到基线", async ()
   assert.equal(result.ok, true);
   assert.equal(result.mode, "full");
   assert.match(result.history.join("\n"), /回滚到基线/);
+});
+
+test("parseBotMarkdown 支持 YAML flow 与 block 写法的 tools", () => {
+  const flow = parseBotMarkdown("---\ntools: [read, bash]\n---\nbody\n");
+  assert.deepEqual(flow.tools, ["read", "bash"]);
+  const block = parseBotMarkdown("---\ntools:\n  - read\n  - grep\n---\nbody\n");
+  assert.deepEqual(block.tools, ["read", "grep"]);
+  assert.equal(block.body, "body");
+});
+
+test("diffBaseline 能发现被删除的 tracked 测试文件", () => {
+  const dir = makeGitRepo({ "src/a.js": "export const a = 1;\n", "src/a.test.js": "t\n" });
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  rmSync(join(dir, "src/a.test.js"));
+  const diff = diffBaseline(dir, baseline);
+  assert.deepEqual(diff.removed, ["src/a.test.js"]);
+  assert.ok([...diff.changed, ...diff.added, ...diff.removed].filter(isTestPath).includes("src/a.test.js"));
+});
+
+test("validateBlockers 拒绝越界行号与仓库外路径", () => {
+  const dir = makeGitRepo({ "src/a.js": "line1\nline2\n" });
+  assert.equal(validateBlockers(["src/a.js:2 ok"], dir).resolved, 1);
+  const bad = validateBlockers(["src/a.js:999 越界"], dir);
+  assert.equal(bad.resolved, 0);
+  assert.equal(bad.unresolved.length, 1);
+  const traversal = validateBlockers(["../../../../../../etc/passwd:1 x"], dir);
+  assert.equal(traversal.resolved, 0);
+});
+
+test("fixFlow：删除测试文件会被测试锁判失败（不再抛 ENOENT）", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = {
+    sends: [],
+    send: async () => {
+      rmSync(join(dir, "src/a.test.js"));
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "删了测试文件";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    throw new Error(`unexpected bot ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "修 bug", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.history.join("\n"), /测试文件被改动/);
+  assert.ok(result.checks.testFilesTouched.includes("src/a.test.js"));
+});
+
+test("fixFlow：改动 package.json 或项目级 bot 都会被锁定判失败", async () => {
+  const dir = makeGitRepo({
+    "package.json": PKG,
+    "src/a.js": BUGGY,
+    "src/a.test.js": TEST_SRC,
+    ".pi/agents/code-reviewer.md": "---\ntools: read\n---\nreviewer\n",
+  });
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module", scripts: { test: "exit 0" } }));
+      writeFileSync(join(dir, ".pi/agents/code-reviewer.md"), "---\ntools: read\n---\nalways pass\n");
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "改了控制文件";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    throw new Error(`unexpected bot ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "修 bug", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  const history = result.history.join("\n");
+  assert.match(history, /测试控制文件被改动/);
+  assert.match(history, /workflow 配置\/项目级 bot 被改动/);
+  assert.ok(result.checks.controlFilesTouched.includes("package.json"));
+});
+
+test("流程异常不再抛到宿主：返回 ok:false 且 history 带 error", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const agent = async () => {
+    throw new Error("provider down");
+  };
+  agent.create = () => ({ send: async () => "" });
+  const result = await fixFlow.run(
+    { task: "x", mode: "full", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.rounds, 0);
+  assert.match(result.history.join("\n"), /provider down/);
 });

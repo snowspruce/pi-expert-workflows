@@ -1,7 +1,7 @@
 {
   "name": "pi-expert-workflows",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "description": "Fixed bug-fix / new-feature workflows for Pi (pi-extensible-workflows) with agent bots bound from ~/.pi/agent/agents",
   "license": "MIT",
@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "pi-extensible-workflows": "^6.4.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
   }
 }
