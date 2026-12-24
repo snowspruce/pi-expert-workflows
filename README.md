@@ -66,7 +66,7 @@ featureFlow:
 - 各节点靠 `outputSchema` 门禁（qa 的 `passed`/`failures`、审查的 `pass`/`blockers`）判定；`verifyCommand` 才是不依赖模型判断的确定性门禁。
 - 阶段之间不共享对话：engineer 用 handle 保持跨轮上下文，qa / reviewer 每轮全新，只看实际 diff 与上一轮反馈。
 - **改流程后不要对旧的 failed / stopped run 做 retry / resume**：journal 按路径回放（`function/fixFlow/1`、`agent/callsite…occurrence:1`），不校验函数源码，旧节点结果会被复用。直接重开新 run。
-- `pi-extensible-workflows` 的 run 留存默认不清理（`~/.pi/agent/pi-extensible-workflows/settings.json` 未配 `retention` 时）；要控量自行配 `retention.maxTerminalRuns` / `olderThanDays`。
+- run 留存：`pi-extensible-workflows` 默认不清理；本机已配 `~/.pi/agent/pi-extensible-workflows/settings.json` 的 `retention = { maxTerminalRuns: 200, olderThanDays: 30 }`（只清终态 run，作用于本机所有 workflow）。新机器要复现需手写这个文件。
 
 ## 测试
 
