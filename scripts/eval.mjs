@@ -155,7 +155,8 @@ function readJson(path, fallback) {
 /** 异步跑 pi（spawn 才能让 --concurrency 真正并行；超时用 SIGKILL）。 */
 function runPi(prompt, cwd, timeout) {
   return new Promise((resolve) => {
-    const child = spawn("pi", ["-p", "--no-session", prompt], { cwd, env: process.env });
+    // stdin 必须 ignore：spawn 默认给 stdin 一个 pipe，pi -p 会等 stdin EOF 而挂住
+    const child = spawn("pi", ["-p", "--no-session", prompt], { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;

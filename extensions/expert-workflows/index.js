@@ -206,7 +206,7 @@ function clip(value, limit = 4000) {
 /** 测试文件判定：测试目录或常见测试文件命名（JS/TS、Python、Go、Ruby、Java/Kotlin）。 */
 const TEST_PATH = new RegExp(
   [
-    "(^|/)(tests?|__tests__|spec|specs)(/|$)",
+    "(^|/)(tests?|__tests__)(/|$)",
     "\\.(test|spec)\\.[cm]?[jt]sx?$",
     "(^|/)test_[^/]+\\.py$",
     "_test\\.py$",
@@ -235,15 +235,13 @@ export const isWorkflowConfigPath = (path) => /(^|\/)\.pi\/(agents\/.*|expert-wo
 /** 列出仓库文件（tracked + untracked，排除 gitignore）；不是 git 仓库返回 undefined。 */
 export function repoFiles(cwd) {
   try {
-    const out = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], {
+    // -z：非 ASCII / 带空格路径不会被 git 的 core.quotePath 转义
+    const out = execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return out
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    return out.split("\0").filter(Boolean);
   } catch {
     return undefined;
   }

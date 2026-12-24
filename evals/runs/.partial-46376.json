@@ -1,0 +1,225 @@
+{
+  "generatedAt": "2026-12-24T15:41:34.020Z",
+  "partial": true,
+  "cases": [
+    {
+      "id": "fix-sum-off-by-one",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "attempts": 2,
+      "matches": 2,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 7285,
+      "avgCostUsd": 0.0052,
+      "medianCostUsd": 0.00516525,
+      "avgDurationMs": 12045,
+      "modes": [
+        "fast"
+      ],
+      "implementations": [
+        "0.8.0+3a5ab9085666"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 7703,
+          "costUsd": 0.005577192,
+          "durationMs": 12368,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/sum.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "c19379f6-3bce-4d82-a690-4aef4f695b79"
+        },
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 6867,
+          "costUsd": 0.0047533079999999995,
+          "durationMs": 11722,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/sum.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "f9a23dd9-0910-4d7e-b6f7-3c30527beb5c"
+        }
+      ]
+    },
+    {
+      "id": "fix-cache-number-key",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "attempts": 2,
+      "matches": 2,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 7777,
+      "avgCostUsd": 0.0056,
+      "medianCostUsd": 0.00564054,
+      "avgDurationMs": 13106,
+      "modes": [
+        "fast"
+      ],
+      "implementations": [
+        "0.8.0+3a5ab9085666"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 8034,
+          "costUsd": 0.005964996,
+          "durationMs": 14333,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/cache.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "69f4c690-65e8-4835-af13-573256d67d6e"
+        },
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 7520,
+          "costUsd": 0.0053160840000000004,
+          "durationMs": 11878,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/cache.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "8862fe59-01e9-46a1-8cac-859adc7e97ab"
+        }
+      ]
+    },
+    {
+      "id": "fix-average-empty",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "attempts": 2,
+      "matches": 2,
+      "passAt1": 1,
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "roundsVariance": 0,
+      "avgTokens": 7783,
+      "avgCostUsd": 0.0058,
+      "medianCostUsd": 0.005795136000000001,
+      "avgDurationMs": 13481,
+      "modes": [
+        "fast"
+      ],
+      "implementations": [
+        "0.8.0+3a5ab9085666"
+      ],
+      "attemptsDetail": [
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 8293,
+          "costUsd": 0.0062303160000000005,
+          "durationMs": 14329,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/average.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "234646d5-b3f8-4f3e-81e2-3d4ae3a936b1"
+        },
+        {
+          "ok": true,
+          "verdict": "pass",
+          "mode": "fast",
+          "rounds": 1,
+          "tokens": 7272,
+          "costUsd": 0.005359956000000001,
+          "durationMs": 12633,
+          "agentLaunches": 2,
+          "gateExitCode": 0,
+          "checks": {
+            "changedFiles": [
+              "src/average.js"
+            ],
+            "revertRed": "red-ok",
+            "reviewPaths": "ok(0/0)",
+            "testFilesTouched": [],
+            "controlFilesTouched": []
+          },
+          "implementation": "0.8.0+3a5ab9085666",
+          "history": [
+            "fast: passed"
+          ],
+          "runId": "e36471f0-ccba-4ffc-86d8-e3d1651e6ed6"
+        }
+      ]
+    }
+  ]
+}
