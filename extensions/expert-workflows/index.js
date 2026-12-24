@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.9.0";
+export const WORKFLOW_VERSION = "0.9.1";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1378,6 +1378,9 @@ ${input.task}${extra}
 // nativePipelineFlow — pi-eink native client 剩余工作流水线
 // ---------------------------------------------------------------------------
 
+const NATIVE_TASK_TIMEOUT_MS = 1200000;
+const NATIVE_VERIFY_TIMEOUT_MS = 600000;
+
 const NATIVE_BOTS = {
   B: "native-backend-engineer",
   I1: "native-ios-ui-engineer",
@@ -1531,6 +1534,10 @@ export const nativePipelineFlow = {
       tasks = NATIVE_PIPELINE_TASKS.filter(
         (t) => (wave === "all" || t.wave === wave) && (workstream === "all" || t.workstream === workstream),
       );
+      if (Array.isArray(input.taskIds) && input.taskIds.length > 0) {
+        const wanted = new Set(input.taskIds.map(String));
+        tasks = tasks.filter((t) => wanted.has(t.id));
+      }
     }
     if (tasks.length === 0) {
       history.push("no tasks matched wave/workstream");
@@ -1571,7 +1578,7 @@ export const nativePipelineFlow = {
         name: `engineer-${task.id}`,
         label: `${ws} engineer ${task.id}`,
         agentBot: bot,
-        timeoutMs: NODE_TIMEOUT_MS,
+        timeoutMs: NATIVE_TASK_TIMEOUT_MS,
       });
       let taskOk = false;
       let rounds = 1;
@@ -1612,7 +1619,7 @@ export const nativePipelineFlow = {
                 failure: failureBlock(feedback),
               },
             ),
-            { timeoutMs: NODE_TIMEOUT_MS },
+            { timeoutMs: NATIVE_TASK_TIMEOUT_MS },
           ),
         );
 
@@ -1632,7 +1639,7 @@ export const nativePipelineFlow = {
 4. 补充/确认测试文件是否覆盖新行为，以及是否有未验证项。`,
             { cwd, title: task.title, id: task.id, change: clip(changeSummary, 3000) },
           ),
-          { label: `QA ${task.id}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+          { label: `QA ${task.id}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NATIVE_VERIFY_TIMEOUT_MS, retries: 1 },
         );
 
         let gateOk = true;
@@ -1668,7 +1675,7 @@ QA 结果：
               gateResult: lastGate ? JSON.stringify({ exitCode: lastGate.exitCode, output: clip(lastGate.output, 1200) }) : "(none)",
             },
           ),
-          { label: `Review ${task.id}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+          { label: `Review ${task.id}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NATIVE_VERIFY_TIMEOUT_MS, retries: 1 },
         );
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         const reviewClean = lastReview.pass && (lastReview.blockers ?? []).length === 0 && pathCheck.unresolved.length === 0;
