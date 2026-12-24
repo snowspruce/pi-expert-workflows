@@ -10,6 +10,12 @@
 | `~/.pi/agent/prompts/fix.md`、`feature.md` | `/fix <缺陷描述>`、`/feature <需求描述>` 两个斜杠命令 |
 | `~/.pi/agent/AGENTS.md`「固定 workflow（修复 / 新功能）」 | 触发规则：这两类任务走固定 workflow，不即兴编排 |
 
+## 什么时候用
+
+- 改 ≤3 个文件且没有跨模块契约变更（函数签名 / 接口 / 数据结构 / DB schema / 配置口径）→ 直接在主对话改，不走 workflow
+- 否则（跨模块、契约变更、需求模糊、改动面估不准）→ 走 `fixFlow` / `featureFlow`；高风险信号（schema / 权限 / 资金 / 部署）一律走，`maxRounds >= 2`
+- 修改 workflow 自身定义不走 workflow
+
 ## 固定 workflow
 
 ```
