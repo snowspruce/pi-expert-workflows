@@ -13,28 +13,41 @@
 ## 固定 workflow
 
 ```
-fixFlow:
-  troubleshooter ──> fullstack-engineer ──> qa ──> [verifyCommand 门禁] ──> code-reviewer
-                          ^                                                       │ blocker
-                          └───────────────────────────────────────────────────────┘
-  qa 未通过 / 门禁非零 / 审查 blocker → 回退 engineer 重做，最多 maxRounds（默认 2）轮
+fixFlow（auto：有 verifyCommand 先走 fast，失败升级 full）:
+  fast:  fullstack-engineer ──> [测试文件锁 + verifyCommand + revert-red] ──> code-reviewer
+  full:  troubleshooter ──> fullstack-engineer ──> qa ──> [机器门禁] ──> code-reviewer
+                ^                                                              │ blocker/无效路径
+                └──────────────────────────────────────────────────────────────┘
+  回退重做最多 maxRounds（默认 2）轮
 
 featureFlow:
-  researcher ──> fullstack-engineer ──> qa ──> [verifyCommand 门禁] ──> code-reviewer ──> ui-operator (ui:true)
-                          ^                                                                    │ 不通过
-                          └────────────────────────────────────────────────────────────────────┘
+  researcher ──> fullstack-engineer ──> qa ──> [revert-red + verifyCommand 门禁] ──> code-reviewer ──> ui-operator (ui:true)
+                        ^                                                                    │ 不通过
+                        └────────────────────────────────────────────────────────────────────┘
 ```
 
-调用：
+**三层门禁**（`checks` 字段随结果返回）：
+
+| 层 | 内容 |
+| --- | --- |
+| 模型层 | 节点 `outputSchema`：`qa.passed/failures`、`review.pass/blockers` |
+| 确定性层 | `verifyCommand` shell 退出码（可信项目默认值或显式入参） |
+| 机器核对层 | ① 测试文件锁（fixFlow）：改动任一测试文件直接判失败，覆盖 JS/TS `*.test.*`、Python `test_*.py`/`*_test.py`/`conftest.py`、Go `*_test.go`、Ruby `*_spec.rb`、Java/Kotlin `*Test.java`、`tests/`/`__tests__/`/`spec/` 目录；② revert-red：先跑一次「当前工作区副本」预检确认临时目录能复现门禁通过，再把非测试文件回退到基线、保留当前测试跑一遍，测试必须重新变红；预检不过记 `unreliable`，非 git/超大仓库记 `skipped`（不谎报 red-ok，并在 history 里写 warn）；③ 审查 blocker 必须写 `相对路径:行号` 且文件真实存在，否则判无效要求重审 |
+
+调用（带默认预算，防长任务烧钱）：
 
 ```js
 // workflow 工具
 { name: "fix", script: "return await fixFlow(args)",
-  args: { task: "…", verifyCommand: "npm test", maxRounds: 2 } }
+  args: { task: "…", verifyCommand: "npm test", maxRounds: 2, mode: "auto" },
+  budget: { tokens: { soft: 250000, hard: 500000 }, agentLaunches: { soft: 8, hard: 12 } } }
 
 { name: "feature", script: "return await featureFlow(args)",
-  args: { task: "…", verifyCommand: "npm test", maxRounds: 2, ui: false } }
+  args: { task: "…", verifyCommand: "npm test", maxRounds: 2, ui: false, mode: "auto" },
+  budget: { tokens: { soft: 400000, hard: 800000 }, agentLaunches: { soft: 8, hard: 16 } } }
 ```
+
+`mode`：`auto`（默认）/ `fast` / `full`。fixFlow 的 auto 在有 `verifyCommand` 时先走 fast（无 diagnose/qa 节点），失败时先**把非测试文件回滚到基线**再升级全流程（避免诊断看到半修代码）；featureFlow 的 fast 跳过调研。`fast` 没有 `verifyCommand` 时强制降级 `full` 并记 history，`output.mode` 是实际走的路径。
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
@@ -67,6 +80,9 @@ featureFlow:
 - 子 agent 的工具上限继承父会话：父会话用 `--tools` 收窄过工具时，workflow 子 agent 也只剩 `workflow_result`，整条链路会失败。
 - 各节点靠 `outputSchema` 门禁（qa 的 `passed`/`failures`、审查的 `pass`/`blockers`）判定；`verifyCommand` 才是不依赖模型判断的确定性门禁。
 - 阶段之间不共享对话：engineer 用 handle 保持跨轮上下文，qa / reviewer 每轮全新，只看实际 diff 与上一轮反馈。
+- 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
+- revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
+- revert-red 在临时目录跑的是 `verifyCommand`，只对“测试能独立运行”的项目有效；依赖外部服务或数据库的项目会 `skipped`/误判，需手工确认口径。
 - **改流程后不要对旧的 failed / stopped run 做 retry / resume**：journal 按路径回放（`function/fixFlow/1`、`agent/callsite…occurrence:1`），不校验函数源码，旧节点结果会被复用。直接重开新 run。
 - run 留存：`pi-extensible-workflows` 默认不清理；本机已配 `~/.pi/agent/pi-extensible-workflows/settings.json` 的 `retention = { maxTerminalRuns: 200, olderThanDays: 30 }`（只清终态 run，作用于本机所有 workflow）。新机器要复现需手写这个文件。
 
@@ -81,17 +97,19 @@ npm test
 ## 金标评估（回归门禁）
 
 ```sh
-npm run eval                          # 跑全部 10 条 case，写 evals/runs/<时间戳>.json，与 baseline 比对
-node scripts/eval.mjs --only=fix-cache-number-key
+npm run eval                              # 跑全部 19 条 case，写 evals/runs/<时间戳>.json，与 baseline 比对
+node scripts/eval.mjs --repeat=3          # 每条跑 3 次：pass@1 + 轮数方差
+node scripts/eval.mjs --only=fix-cache-number-key --concurrency=1
 node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json
 ```
 
 - `evals/fixtures/<id>/`：最小夹具仓库（`node --test` 可跑），git 初始化后作为改动基线
 - `evals/cases/cases.json`：case 定义（`workflow`、`task`、`expectOk`、`maxRounds`）
 - 执行方式：临时目录复制夹具 → `pi -p --no-session` 启动 workflow（`foreground: true`）→ 从 `~/.pi/workflows` 读该 run 的 `result.json` / `summary.json` / `state.json`
-- 记录字段：`ok/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/implementation/roleCost/history`
-- 门禁：任一 case 的 `ok` 与 `expectOk` 不符、或通过率低于基线、平均轮数比基线高 0.5 以上、平均成本超基线 35% → 退出码 1
-- 夹具 case 一览：`fix-*` 5 条 + `fix-negative-gate`（必须失败，验证门禁）+ `feature-*` 4 条
+- 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks/revertRed/implementation/history`
+- 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
+- 负例语义：`expectOk=false` 的 case 必须同时满足 `ok=false` 且（门禁退出码非 0 或 `history` 非空），崩溃/超时导致的空失败不算通过
+- 夹具 case 一览（19 条）：`fix-*` 10 条（含多文件深合并、异步顺序、不可变排序、`fix-negative-gate` 必须失败）+ `feature-*` 9 条（schema 校验、TTL cache、分页、CSV 解析等）
 
 ## 回顾报告（历史 run 汇总）
 

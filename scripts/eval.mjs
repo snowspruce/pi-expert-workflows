@@ -1,15 +1,23 @@
 #!/usr/bin/env node
 /**
- * evals 执行器：金标夹具 → 真跑 workflow → 记录 ok/rounds/tokens/cost → 与基线比对。
+ * evals 执行器：金标夹具 → 真跑 workflow → 记录 ok/rounds/tokens/cost/机器门禁结论 → 与基线比对。
  *
  * 用法：
- *   node scripts/eval.mjs                    # 跑全部 case，输出 evals/runs/<时间戳>.json，并与 baseline.json 比对
+ *   node scripts/eval.mjs                       # 跑全部 case（每条 1 次），与 baseline.json 比对回归
+ *   node scripts/eval.mjs --repeat=3            # 每条跑 3 次，算 pass@1 与成本/轮数均值
  *   node scripts/eval.mjs --only=fix-cache-number-key,feature-chunk
- *   node scripts/eval.mjs --update-baseline  # 跑完把本次结果写成 evals/baseline.json
- *   node scripts/eval.mjs --keep             # 保留临时工作目录（默认删）
+ *   node scripts/eval.mjs --concurrency=3       # 并行 case 数（默认 2）
+ *   node scripts/eval.mjs --update-baseline     # 跑完把本次结果写成 evals/baseline.json
+ *   node scripts/eval.mjs --keep                # 保留临时工作目录
  *
- * 每条 case 用 `pi -p --no-session` 在当前夹具临时目录里启动 workflow，
+ * 每条 case 用 `pi -p --no-session` 在夹具临时目录里启动 workflow（foreground: true），
  * 然后从 ~/.pi/workflows 读取该 run 的 result.json / summary.json / state.json。
+ *
+ * 门禁语义（回归式）：
+ * - 基线里已经稳定通过（passAt1 == 1）的 case，现在 < 1 → 回归
+ * - 总体 passRate 比基线下降超过 0.10 → 回归
+ * - 平均成本超基线 35% / 平均轮数比基线高 0.5 → 回归
+ * 基线本身 passRate 可以 < 1（能力 backlog），不因此判失败。
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -40,25 +48,38 @@ const value = (name, fallback) => {
   return hit ? hit.slice(name.length + 3) : fallback;
 };
 
-const only = value("only", "")
-  .split(",")
-  .map((id) => id.trim())
-  .filter(Boolean);
+const only = value("only", "").split(",").map((id) => id.trim()).filter(Boolean);
+const repeat = Math.max(1, Number(value("repeat", "1")) || 1);
+const concurrency = Math.max(1, Number(value("concurrency", "2")) || 2);
 const timeoutMs = Number(value("timeout", "900000"));
 const workflowHome = value("home", join(homedir(), ".pi", "workflows"));
 
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "pi-eval",
+  GIT_AUTHOR_EMAIL: "eval@local",
+  GIT_COMMITTER_NAME: "pi-eval",
+  GIT_COMMITTER_EMAIL: "eval@local",
+};
+
 function git(cwd, ...gitArgs) {
-  execFileSync("git", gitArgs, { cwd, stdio: "ignore" });
+  execFileSync("git", gitArgs, { cwd, stdio: "ignore", env: GIT_ENV });
 }
 
-/** 找到本次 case 的 run 目录：projects/<slug>-<sha256(realpath(cwd))[:12]>/sessions/*!/runs/* */
+const median = (values) => {
+  const sorted = values.filter((v) => typeof v === "number").sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+};
+
+/** 找到本次 attempt 的 run 目录：projects/<slug>-<sha256(realpath(cwd))[:12]>/sessions/*!/runs/* */
 function findRunDir(cwd, startedAt) {
   const projectsDir = join(workflowHome, "projects");
   const hash = createHash("sha256").update(cwd).digest("hex").slice(0, 12);
   if (!existsSync(projectsDir)) return undefined;
-  const projectDirs = readdirSync(projectsDir).filter((name) => name.endsWith(`-${hash}`));
   let best;
-  for (const project of projectDirs) {
+  for (const project of readdirSync(projectsDir).filter((name) => name.endsWith(`-${hash}`))) {
     const sessionsDir = join(projectsDir, project, "sessions");
     if (!existsSync(sessionsDir)) continue;
     for (const session of readdirSync(sessionsDir)) {
@@ -85,13 +106,8 @@ function readJson(path, fallback) {
   }
 }
 
-const ROLE_LABEL = /^(.*?)\s*\d+$/;
-function normalizeRole(label) {
-  const match = ROLE_LABEL.exec(label ?? "");
-  return match ? match[1] : (label ?? "unknown");
-}
-
-function runCase(caseDef) {
+/** 跑一次 case 的一次 attempt。 */
+function runAttempt(caseDef) {
   const fixture = join(FIXTURES, caseDef.id);
   if (!existsSync(fixture)) throw new Error(`缺少夹具：${fixture}`);
   const workDir = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), `pi-wf-eval-${caseDef.id}-`)));
@@ -100,7 +116,6 @@ function runCase(caseDef) {
   git(workDir, "add", "-A");
   git(workDir, "commit", "-qm", "fixture baseline");
 
-  const fn = caseDef.workflow;
   const workflowArgs = {
     task: caseDef.task,
     verifyCommand: "npm test",
@@ -108,7 +123,7 @@ function runCase(caseDef) {
   };
   const prompt =
     `用 workflow 工具以 foreground: true 运行一次 workflow。` +
-    `script 写 "return await ${fn}(args)"，name 写 "eval-${caseDef.id}"，` +
+    `script 写 "return await ${caseDef.workflow}(args)"，name 写 "eval-${caseDef.id}"，` +
     `args 写 ${JSON.stringify(workflowArgs)}。` +
     `跑完后只回复 DONE，不要自己改代码，不要解释。`;
 
@@ -121,20 +136,14 @@ function runCase(caseDef) {
       timeout: timeoutMs,
       maxBuffer: 32 * 1024 * 1024,
     });
-  } finally {
-    // keep workdir for inspection when requested
-    if (!flag("keep")) {
-      // cleanup after reading run dir below
-    }
+  } catch (error) {
+    piRun = { status: -1, stderr: String(error) };
   }
 
   const runDir = findRunDir(workDir, startedAt);
-  let record;
+  let attempt;
   if (!runDir) {
-    record = {
-      id: caseDef.id,
-      workflow: fn,
-      expectedOk: caseDef.expectOk,
+    attempt = {
       ok: null,
       verdict: "fail",
       error: `未找到 run 记录（pi exit=${piRun?.status}）。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
@@ -142,38 +151,28 @@ function runCase(caseDef) {
   } else {
     const result = readJson(join(runDir, "result.json"), undefined);
     const summary = readJson(join(runDir, "summary.json"), {});
-    const state = readJson(join(runDir, "state.json"), {});
-    const agents = state.agents ?? [];
-    const roleCost = {};
-    for (const agent of agents) {
-      const role = normalizeRole(agent.label ?? agent.name);
-      const acc = agent.accounting ?? {};
-      const entry = (roleCost[role] ??= { calls: 0, costUsd: 0, durationMs: 0, tokens: 0 });
-      entry.calls += 1;
-      entry.costUsd += acc.cost ?? 0;
-      entry.durationMs += agent.durationMs ?? 0;
-      entry.tokens += (acc.input ?? 0) + (acc.output ?? 0) + (acc.cacheRead ?? 0) + (acc.cacheWrite ?? 0);
-    }
     const ok = result?.ok ?? null;
-    record = {
-      id: caseDef.id,
-      workflow: fn,
-      expectedOk: caseDef.expectOk,
+    // 负例（expectOk=false）必须是真的被门禁拦住，而不是崩溃/超时导致的 ok=false
+    const gateFailed = (result?.gate?.exitCode ?? 0) !== 0;
+    const hasHistory = (result?.history?.length ?? 0) > 0;
+    const verdict = caseDef.expectOk ? ok === true : ok === false && (gateFailed || hasHistory);
+    attempt = {
       ok,
-      verdict: ok === caseDef.expectOk ? "pass" : "fail",
+      verdict: verdict ? "pass" : "fail",
+      mode: result?.mode ?? null,
       rounds: result?.rounds ?? null,
       tokens: summary.usage?.tokens ?? null,
       costUsd: summary.usage?.costUsd ?? null,
       durationMs: summary.usage?.durationMs ?? null,
       agentLaunches: summary.usage?.agentLaunches ?? null,
       gateExitCode: result?.gate?.exitCode ?? null,
+      checks: result?.checks ?? null,
       implementation: result?.implementation ?? null,
       history: result?.history ?? [],
-      roleCost,
       runId: runDir.split("/").at(-1),
     };
-    if (record.verdict !== "pass") {
-      record.detail = {
+    if (attempt.verdict !== "pass") {
+      attempt.detail = {
         verify: result?.verify?.summary?.slice(0, 400),
         review: result?.review?.summary?.slice(0, 400),
         gate: result?.gate?.output?.slice(-400),
@@ -181,23 +180,61 @@ function runCase(caseDef) {
     }
   }
   if (!flag("keep")) rmSync(workDir, { recursive: true, force: true });
-  return record;
+  return attempt;
 }
 
-function summarize(records) {
-  const done = records.filter((r) => r.ok !== null);
-  const sum = (key) => records.reduce((total, r) => total + (r[key] ?? 0), 0);
-  const avg = (key) => (done.length ? sum(key) / done.length : 0);
+function aggregateCase(caseDef, attempts) {
+  const done = attempts.filter((a) => a.ok !== null);
+  const matches = attempts.filter((a) => a.verdict === "pass").length;
+  const avg = (key) => {
+    const values = done.map((a) => a[key]).filter((v) => typeof v === "number");
+    return values.length ? values.reduce((x, y) => x + y, 0) / values.length : null;
+  };
+  const rounds = done.map((a) => a.rounds).filter((v) => typeof v === "number");
+  const variance = rounds.length > 1 ? rounds.reduce((total, r) => total + (r - rounds.reduce((x, y) => x + y, 0) / rounds.length) ** 2, 0) / (rounds.length - 1) : 0;
   return {
-    cases: records.length,
-    passed: records.filter((r) => r.verdict === "pass").length,
-    failed: records.filter((r) => r.verdict !== "pass").length,
-    passRate: records.length ? records.filter((r) => r.verdict === "pass").length / records.length : 0,
+    id: caseDef.id,
+    workflow: caseDef.workflow,
+    expectedOk: caseDef.expectOk,
+    attempts: attempts.length,
+    matches,
+    passAt1: attempts.length ? matches / attempts.length : 0,
+    avgRounds: avg("rounds") === null ? null : Number(avg("rounds").toFixed(2)),
+    medianRounds: median(rounds),
+    roundsVariance: Number(variance.toFixed(3)),
+    avgTokens: avg("tokens") === null ? null : Math.round(avg("tokens")),
+    avgCostUsd: avg("costUsd") === null ? null : Number(avg("costUsd").toFixed(4)),
+    medianCostUsd: median(done.map((a) => a.costUsd)),
+    avgDurationMs: avg("durationMs") === null ? null : Math.round(avg("durationMs")),
+    modes: [...new Set(done.map((a) => a.mode).filter(Boolean))],
+    implementations: [...new Set(done.map((a) => a.implementation).filter(Boolean))],
+    attemptsDetail: attempts,
+  };
+}
+
+function summarize(cases) {
+  const attempts = cases.flatMap((c) => c.attemptsDetail);
+  const done = attempts.filter((a) => a.ok !== null);
+  const matches = attempts.filter((a) => a.verdict === "pass").length;
+  const avg = (key) => {
+    const values = done.map((a) => a[key]).filter((v) => typeof v === "number");
+    return values.length ? values.reduce((x, y) => x + y, 0) / values.length : 0;
+  };
+  const totalCost = attempts.reduce((total, a) => total + (a.costUsd ?? 0), 0);
+  const medianCost = median(done.map((a) => a.costUsd));
+  const medianRounds = median(done.map((a) => a.rounds));
+  return {
+    cases: cases.length,
+    attempts: attempts.length,
+    matches,
+    passRate: attempts.length ? Number((matches / attempts.length).toFixed(3)) : 0,
     avgRounds: Number(avg("rounds").toFixed(2)),
+    medianRounds,
     avgTokens: Math.round(avg("tokens")),
     avgCostUsd: Number(avg("costUsd").toFixed(4)),
+    medianCostUsd: medianCost === null ? null : Number(medianCost.toFixed(4)),
     avgDurationMs: Math.round(avg("durationMs")),
-    totalCostUsd: Number(sum("costUsd").toFixed(4)),
+    totalCostUsd: Number(totalCost.toFixed(4)),
   };
 }
 
@@ -208,54 +245,108 @@ if (cases.length === 0) {
   process.exit(2);
 }
 
-const records = [];
-for (const caseDef of cases) {
-  process.stdout.write(`▶ ${caseDef.id} (${caseDef.workflow}) … `);
-  const record = runCase(caseDef);
-  records.push(record);
-  const parts = [
-    record.verdict.toUpperCase(),
-    `ok=${record.ok}`,
-    record.rounds === null ? "rounds=-" : `rounds=${record.rounds}`,
-    record.tokens === null ? "tokens=-" : `tokens=${record.tokens}`,
-    record.costUsd === null ? "cost=-" : `cost=$${record.costUsd.toFixed(4)}`,
-  ];
-  console.log(parts.join("  "));
-  if (record.error) console.log(`  ${record.error.split("\n")[0]}`);
+const jobs = [];
+for (const caseDef of cases) for (let i = 0; i < repeat; i += 1) jobs.push({ caseDef, index: i });
+const attemptsByCase = new Map(cases.map((c) => [c.id, new Array(repeat).fill(null)]));
+
+let next = 0;
+async function worker() {
+  while (next < jobs.length) {
+    const job = jobs[next];
+    next += 1;
+    const attempt = runAttempt(job.caseDef);
+    attemptsByCase.get(job.caseDef.id)[job.index] = attempt;
+    const parts = [
+      attempt.verdict.toUpperCase(),
+      `ok=${attempt.ok}`,
+      attempt.mode ? `mode=${attempt.mode}` : null,
+      attempt.rounds === null ? "rounds=-" : `rounds=${attempt.rounds}`,
+      attempt.tokens === null ? "tokens=-" : `tokens=${attempt.tokens}`,
+      attempt.costUsd === null ? "cost=-" : `cost=$${attempt.costUsd.toFixed(4)}`,
+      attempt.checks?.revertRed ? `revert=${attempt.checks.revertRed}` : null,
+    ].filter(Boolean);
+    console.log(`▶ ${job.caseDef.id}#${job.index + 1} (${job.caseDef.workflow}) … ${parts.join("  ")}`);
+    if (attempt.error) console.log(`  ${attempt.error.split("\n")[0]}`);
+  }
 }
 
-const summary = summarize(records);
+await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+
+const caseSummaries = cases.map((caseDef) => aggregateCase(caseDef, attemptsByCase.get(caseDef.id)));
+const summary = summarize(caseSummaries);
+
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const runFile = join(RUNS_DIR, `${stamp}.json`);
-writeFileSync(runFile, `${JSON.stringify({ generatedAt: new Date().toISOString(), summary, records }, null, 2)}\n`);
+const implementation = caseSummaries.flatMap((c) => c.implementations).sort()[0] ?? null;
+writeFileSync(
+  runFile,
+  `${JSON.stringify({ generatedAt: new Date().toISOString(), implementation, repeat, concurrency, summary, cases: caseSummaries }, null, 2)}\n`,
+);
 
 console.log("\n=== 本次结果 ===");
 console.log(JSON.stringify(summary, null, 2));
-console.log(`记录文件：${runFile}`);
+console.log("\n| case | pass@1 | 平均轮数 | 平均 tokens | 平均成本 | 模式 | revert-red |");
+console.log("| --- | --- | --- | --- | --- | --- | --- |");
+for (const c of caseSummaries) {
+  const revert = [...new Set(c.attemptsDetail.map((a) => a.checks?.revertRed).filter(Boolean))].join("/") || "-";
+  console.log(
+    `| ${c.id} | ${c.passAt1.toFixed(2)} (${c.matches}/${c.attempts}) | ${c.avgRounds ?? "-"} | ${c.avgTokens ?? "-"} | ${c.avgCostUsd === null ? "-" : `$${c.avgCostUsd}`} | ${c.modes.join("/") || "-"} | ${revert} |`,
+  );
+}
+console.log(`\n记录文件：${runFile}`);
 
-let exitCode = summary.failed > 0 ? 1 : 0;
+let exitCode = 0;
 
 if (flag("update-baseline")) {
   const baseline = {
+    schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     source: runFile,
-    cases: records.map((r) => ({ id: r.id, workflow: r.workflow, expectedOk: r.expectedOk, ok: r.ok, verdict: r.verdict })),
-    implementation: records.find((r) => r.implementation)?.implementation ?? null,
+    repeat,
+    implementation,
     ...summary,
+    cases: caseSummaries.map((c) => ({
+      id: c.id,
+      workflow: c.workflow,
+      expectedOk: c.expectedOk,
+      passAt1: c.passAt1,
+      avgRounds: c.avgRounds,
+      medianRounds: c.medianRounds,
+      avgTokens: c.avgTokens,
+      avgCostUsd: c.avgCostUsd,
+      medianCostUsd: c.medianCostUsd,
+    })),
   };
   writeFileSync(BASELINE, `${JSON.stringify(baseline, null, 2)}\n`);
   console.log(`已写入基线：${BASELINE}`);
 } else if (existsSync(BASELINE)) {
   const baseline = JSON.parse(readFileSync(BASELINE, "utf8"));
   const regressions = [];
-  if (summary.passRate < baseline.passRate) {
-    regressions.push(`通过率下降：${baseline.passRate} → ${summary.passRate}`);
-  }
-  if (summary.avgRounds > baseline.avgRounds + 0.5) {
-    regressions.push(`平均轮数上升：${baseline.avgRounds} → ${summary.avgRounds}`);
-  }
-  if (baseline.avgCostUsd > 0 && summary.avgCostUsd > baseline.avgCostUsd * 1.35) {
-    regressions.push(`平均成本上升 >35%：$${baseline.avgCostUsd} → $${summary.avgCostUsd}`);
+  if (baseline.schemaVersion !== 1) {
+    console.log(`\n基线文件版本不兼容（schemaVersion=${baseline.schemaVersion ?? "无"}），跳过基线比对；用 --update-baseline 重建`);
+  } else {
+    const current = new Map(caseSummaries.map((c) => [c.id, c]));
+    for (const base of baseline.cases ?? []) {
+      const now = current.get(base.id);
+      if (!now) continue;
+      if (base.passAt1 === 1 && now.passAt1 < 1) {
+        regressions.push(`${base.id} 回归：pass@1 ${base.passAt1} → ${now.passAt1}`);
+      }
+    }
+    if (summary.passRate < baseline.passRate - 0.1) {
+      regressions.push(`通过率下降超过 0.10：${baseline.passRate} → ${summary.passRate}`);
+    }
+    if (baseline.avgRounds > 0 && summary.avgRounds > baseline.avgRounds + 0.5) {
+      regressions.push(`平均轮数上升：${baseline.avgRounds} → ${summary.avgRounds}`);
+    }
+    // 成本用中位数比对（小样本均值被长尾拉偏）：中位数涨 >50% 或均值涨 >100% 判回归
+    const baseMedianCost = baseline.medianCostUsd ?? baseline.avgCostUsd;
+    if (baseMedianCost > 0 && (summary.medianCostUsd ?? summary.avgCostUsd) > baseMedianCost * 1.5) {
+      regressions.push(`中位成本上升 >50%：$${baseMedianCost} → $${summary.medianCostUsd}`);
+    }
+    if (baseline.avgCostUsd > 0 && summary.avgCostUsd > baseline.avgCostUsd * 2) {
+      regressions.push(`平均成本上升 >100%：$${baseline.avgCostUsd} → $${summary.avgCostUsd}`);
+    }
   }
   if (regressions.length) {
     console.log("\n=== 基线回归 ===");

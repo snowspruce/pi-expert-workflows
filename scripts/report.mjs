@@ -93,6 +93,7 @@ for (const run of runs) {
     completed: 0,
     ok: 0,
     rounds: [],
+    modes: {},
     tokens: 0,
     costUsd: 0,
     durationMs: 0,
@@ -102,6 +103,8 @@ for (const run of runs) {
   if (summary.state === "completed") bucket.completed += 1;
   if (result?.ok === true) bucket.ok += 1;
   if (Number.isFinite(result?.rounds)) bucket.rounds.push(result.rounds);
+  const mode = result?.mode ?? "-";
+  bucket.modes[mode] = (bucket.modes[mode] ?? 0) + 1;
   bucket.tokens += usage.tokens ?? 0;
   bucket.costUsd += usage.costUsd ?? 0;
   bucket.durationMs += usage.durationMs ?? 0;
@@ -142,6 +145,8 @@ for (const run of runs) {
     costUsd: usage.costUsd ?? null,
     durationMs: usage.durationMs ?? null,
     implementation: result?.implementation ?? null,
+    mode: result?.mode ?? "-",
+    revertRed: result?.checks?.revertRed ?? "-",
     runId: run.runId,
   });
 }
@@ -178,11 +183,12 @@ if (!runs.length) {
 }
 
 console.log("## 按 workflow\n");
-console.log("| workflow | runs | ok 率 | 平均轮数 | 平均 tokens | 平均成本 | 总成本 | 平均耗时 | 平均节点数 |");
-console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+console.log("| workflow | runs | ok 率 | 模式分布 | 平均轮数 | 平均 tokens | 平均成本 | 总成本 | 平均耗时 | 平均节点数 |");
+console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 for (const w of report.workflows) {
+  const modes = Object.entries(w.modes).map(([mode, count]) => `${mode}:${count}`).join(" ");
   console.log(
-    `| ${w.workflow} | ${w.runs} | ${pct(w.okRate)} (${w.ok}/${w.runs}) | ${w.avgRounds.toFixed(2)} | ${w.avgTokens} | ${fmtUsd(w.avgCostUsd)} | ${fmtUsd(w.costUsd)} | ${fmtMs(w.avgDurationMs)} | ${(w.agentLaunches / w.runs).toFixed(1)} |`,
+    `| ${w.workflow} | ${w.runs} | ${pct(w.okRate)} (${w.ok}/${w.runs}) | ${modes} | ${w.avgRounds.toFixed(2)} | ${w.avgTokens} | ${fmtUsd(w.avgCostUsd)} | ${fmtUsd(w.costUsd)} | ${fmtMs(w.avgDurationMs)} | ${(w.agentLaunches / w.runs).toFixed(1)} |`,
   );
 }
 
@@ -203,10 +209,10 @@ if (report.failures.length) {
 }
 
 console.log("\n## 最近 run\n");
-console.log("| 时间 | workflow | state | ok | 轮数 | tokens | 成本 | 耗时 | 实现版本 |");
-console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+console.log("| 时间 | workflow | state | ok | mode | 轮数 | tokens | 成本 | 耗时 | revert-red | 实现版本 |");
+console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 for (const r of report.recent) {
   console.log(
-    `| ${String(r.at ?? "").slice(0, 19).replace("T", " ")} | ${r.workflow} | ${r.state} | ${r.ok ?? "-"} | ${r.rounds ?? "-"} | ${r.tokens ?? "-"} | ${r.costUsd === null ? "-" : fmtUsd(r.costUsd)} | ${r.durationMs === null ? "-" : fmtMs(r.durationMs)} | ${r.implementation ?? "-"} |`,
+    `| ${String(r.at ?? "").slice(0, 19).replace("T", " ")} | ${r.workflow} | ${r.state} | ${r.ok ?? "-"} | ${r.mode} | ${r.rounds ?? "-"} | ${r.tokens ?? "-"} | ${r.costUsd === null ? "-" : fmtUsd(r.costUsd)} | ${r.durationMs === null ? "-" : fmtMs(r.durationMs)} | ${r.revertRed} | ${r.implementation ?? "-"} |`,
   );
 }

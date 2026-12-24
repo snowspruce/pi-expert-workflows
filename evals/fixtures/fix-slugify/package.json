@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-slugify",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

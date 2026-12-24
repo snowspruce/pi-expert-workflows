@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-config-merge",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

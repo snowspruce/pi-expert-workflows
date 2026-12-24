@@ -59,5 +59,59 @@
 		"workflow": "featureFlow",
 		"expectOk": true,
 		"task": "实现 src/retry.js 的 async retry(fn, {maxAttempts, delayMs=0})：失败后重试，成功即返回；超过 maxAttempts 抛出最后一次错误。"
+	},
+	{
+		"id": "fix-config-merge",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/config.js 的 mergeConfig 只做了浅合并：mergeConfig({server:{port:3000}}) 会把 server.host 默认值丢掉，还会直接污染嵌套默认值来源。改为深合并且不修改 DEFAULTS。"
+	},
+	{
+		"id": "fix-queue-order",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/queue.js 的 runSerial 用 Promise.all 并发执行任务，导致顺序错乱。改为严格串行：上一个完成后再启动下一个，并按输入顺序返回结果。"
+	},
+	{
+		"id": "fix-date-format",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/date.js 的 formatDate 输出月份少 1（getMonth() 从 0 开始）。修复后 2026-01-05 应格式化为 2026-01-05。"
+	},
+	{
+		"id": "fix-slugify",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/slug.js 的 slugify 没有做小写化、去标点和空白折叠：slugify('  Hello, World!  ') 得到 'Hello,-World!'。按测试要求修复。"
+	},
+	{
+		"id": "fix-sort-immutable",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/sort.js 的 sortBy 直接对入参数组原地 sort，污染了调用方数据；且比较用字符串比较导致数字顺序错误。改为不修改原数组并按 keyOf 值的数值大小升序返回新数组。"
+	},
+	{
+		"id": "feature-validator",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/validate.js 的 validate(schema, data)：支持 type(object/string/integer)、required、properties、minLength、minimum、enum 以及嵌套 object；返回 { valid, errors }，嵌套错误路径用 profile.city 形式。"
+	},
+	{
+		"id": "feature-ttl-cache",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/ttl.js 的 createTtlCache({ttlMs, now})：get/set/delete/size，条目过期后 get 返回 undefined；set 支持第三个参数 {ttlMs} 覆盖单个条目的过期时间；now 可注入用于测试。"
+	},
+	{
+		"id": "feature-pagination",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/pagination.js 的 paginate(items, page, size)：返回 {items, total, pages, hasNext}；page 必须是 >=1 的整数（错误信息含 page），size 必须是 1..100 的整数（错误信息含 size）；空数组 pages=0。"
+	},
+	{
+		"id": "feature-csv-parse",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/csv.js 的 parseCsv(text)：按行解析 CSV，支持双引号包裹字段、字段内逗号、\"\" 转义为引号；忽略末尾空行；返回二维数组。src/rows.js 的 toRows 已存在可直接配合使用。"
 	}
 ]

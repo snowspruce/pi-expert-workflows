@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,11 +11,18 @@ import registerExtension, {
   expertWorkflowsExtension,
   featureFlow,
   fixFlow,
+  diffBaseline,
   isProjectTrusted,
+  isTestPath,
+  restoreBaseline,
   parseBotMarkdown,
   prepareAgentBot,
   readProjectDefaults,
+  repoFiles,
   resolveBotFile,
+  runRevertRed,
+  snapshotBaseline,
+  validateBlockers,
 } from "./index.js";
 
 const AGENT_DIR = join(homedir(), ".pi", "agent");
@@ -91,12 +99,14 @@ function fakeContext(script, cwd = "/tmp/repo") {
     assert.ok(text.length > 0);
     return next.value;
   };
+  const creates = [];
   agent.create = (options) => {
-    calls.push({ text: "<create>", options });
+    creates.push(options);
     return engineer;
   };
   return {
     calls,
+    creates,
     phases,
     logs,
     engineer,
@@ -138,20 +148,44 @@ test("fixFlow：验证失败 → 回退重做 → 通过", async () => {
 });
 
 test("fixFlow：审查 blocker 触发回退；轮次耗尽返回 ok=false", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-review-"));
+  mkdirSync(join(dir, "a"), { recursive: true });
+  writeFileSync(join(dir, "a", "b.js"), "export const x = 1;\n");
   const { ctx, engineer } = fakeContext([
     { bot: "troubleshooter", value: diagnose },
     { bot: "qa", value: verifyPass },
     { bot: "code-reviewer", value: reviewFail },
     { bot: "qa", value: verifyPass },
     { bot: "code-reviewer", value: reviewFail },
-  ]);
+  ], dir);
   const result = await fixFlow.run({ task: "修 bug", maxRounds: 2 }, ctx);
   assert.equal(result.ok, false);
   assert.equal(result.rounds, 2);
   assert.equal(engineer.sends.length, 2);
   assert.match(engineer.sends[1], /a\/b\.js:12/);
   assert.equal(result.history.length, 2);
-  assert.match(result.history[0], /review blockers/);
+  assert.match(result.history[0], /review failed/);
+  assert.match(result.checks.reviewPaths, /^ok\(1\/1\)$/);
+});
+
+test("fixFlow：审查 blocker 引用不存在的路径被判无效，触发回退", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-review2-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "real.js"), "export const x = 1;\n");
+  const bogus = { pass: false, blockers: ["src/ghost.js:99 文件不存在"], warnings: [], summary: "x" };
+  const { ctx, engineer } = fakeContext([
+    { bot: "troubleshooter", value: diagnose },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: bogus },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ], dir);
+  const result = await fixFlow.run({ task: "修 bug", maxRounds: 2 }, ctx);
+  assert.equal(result.ok, true);
+  assert.equal(result.rounds, 2);
+  assert.equal(engineer.sends.length, 2);
+  assert.match(engineer.sends[1], /无法核对的路径/);
+  assert.equal(result.checks.reviewPaths, "ok(0/0)");
 });
 
 test("fixFlow：verifyCommand 门禁失败即使 QA 自评通过也回退", async () => {
@@ -169,12 +203,12 @@ test("fixFlow：verifyCommand 门禁失败即使 QA 自评通过也回退", asyn
       ? { exitCode: 1, stdout: "", stderr: "test failed", command }
       : { exitCode: 0, stdout: "ok", stderr: "", command: originalShell === undefined ? command : command };
   };
-  const result = await fixFlow.run({ task: "修 bug", maxRounds: 2, verifyCommand: "npm test" }, ctx);
+  const result = await fixFlow.run({ task: "修 bug", maxRounds: 2, verifyCommand: "npm test", mode: "full" }, ctx);
   assert.equal(result.ok, true);
   assert.equal(result.rounds, 2);
   assert.equal(result.gate.exitCode, 0);
   assert.equal(gateRuns, 2);
-  assert.match(result.history[0], /verify failed/);
+  assert.match(result.history.join("\n"), /verify failed/);
   assert.deepEqual(phases, ["diagnose", "fix 1", "verify 1", "fix 2", "verify 2", "review 2"]);
 });
 
@@ -320,7 +354,7 @@ test("项目默认值：verifyCommand 与 maxRounds 生效，显式入参覆盖�
     calls.push(command);
     return { exitCode: 0, stdout: "ok", stderr: "", command };
   };
-  const result = await fixFlow.run({ task: "修 bug" }, ctx);
+  const result = await fixFlow.run({ task: "修 bug", mode: "full" }, ctx);
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ["npm run check"]);
 
@@ -334,7 +368,7 @@ test("项目默认值：verifyCommand 与 maxRounds 生效，显式入参覆盖�
     overrideCalls.push(command);
     return { exitCode: 0, stdout: "ok", stderr: "", command };
   };
-  await fixFlow.run({ task: "修 bug", verifyCommand: "node --test" }, override.ctx);
+  await fixFlow.run({ task: "修 bug", verifyCommand: "node --test", mode: "full" }, override.ctx);
   restoreEnv();
   assert.deepEqual(overrideCalls, ["node --test"]);
 });
@@ -352,4 +386,282 @@ test("项目默认 ui=true 时 featureFlow 自动跑 ui-operator 节点", async 
   restoreEnv();
   assert.equal(result.ok, true);
   assert.ok(phases.includes("ui 1"));
+});
+
+
+// ---------------------------------------------------------------------------
+// 机器核对层
+// ---------------------------------------------------------------------------
+
+function makeGitRepo(files) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "wf-git-")));
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(join(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), body);
+  }
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["add", "-A"], { cwd: dir });
+  execFileSync("git", ["commit", "-qm", "base"], {
+    cwd: dir,
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  });
+  return dir;
+}
+
+// 测试进程里 node:test 会注入 NODE_TEST_CONTEXT，子进程若继承会导致 `node --test` 不发现用例，这里清掉
+const CLEAN_ENV = { ...process.env };
+delete CLEAN_ENV.NODE_TEST_CONTEXT;
+delete CLEAN_ENV.NODE_TEST_WORKER_ID;
+
+/** 真实 shell：指定 cwd，对齐 workflow 里 shell(command) 在工作目录执行的语义。 */
+const realShellIn = (cwd) => async (command) => {
+  const result = spawnSync("sh", ["-c", command], { encoding: "utf8", env: CLEAN_ENV, cwd });
+  return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+};
+
+const BUGGY = "export const sum = (xs) => xs.length - 1;\n";
+const FIXED = "export const sum = (xs) => xs.length;\n";
+const TEST_SRC = `import assert from "node:assert/strict";\nimport test from "node:test";\nimport { sum } from "./a.js";\ntest("ok", () => assert.equal(sum([1, 2]), 2));\n`;
+const PKG = JSON.stringify({ type: "module", scripts: { test: "node --test" } }, null, 2);
+
+test("isTestPath 识别测试文件", () => {
+  for (const path of ["src/a.test.js", "tests/b.js", "x/__tests__/c.js", "src/d.spec.ts", "test/e.js"]) {
+    assert.equal(isTestPath(path), true, path);
+  }
+  for (const path of ["src/a.js", "src/testable.js", "docs/testing.md"]) {
+    assert.equal(isTestPath(path), false, path);
+  }
+});
+
+test("validateBlockers 核对 路径:行号 是否存在", () => {
+  const dir = makeGitRepo({ "src/a.js": "x" });
+  const result = validateBlockers(["src/a.js:1 有 bug", "src/missing.js:3 不存在", "没有路径的 blocker"], dir);
+  assert.equal(result.total, 3);
+  assert.equal(result.resolved, 1);
+  assert.equal(result.unresolved.length, 2);
+});
+
+test("snapshotBaseline + diffBaseline 识别 changed/added/removed", () => {
+  const dir = makeGitRepo({ "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  writeFileSync(join(dir, "src/a.js"), FIXED);
+  writeFileSync(join(dir, "src/new.js"), "export const n = 1;\n");
+  const diff = diffBaseline(dir, baseline);
+  assert.deepEqual(diff.changed, ["src/a.js"]);
+  assert.deepEqual(diff.added, ["src/new.js"]);
+  assert.deepEqual(diff.removed, []);
+  assert.ok(baseline.files.includes("src/a.test.js"));
+});
+
+test("runRevertRed：修复后用基线实现+当前测试跑，测试必须变红", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  writeFileSync(join(dir, "src/a.js"), FIXED);
+  const realShell = realShellIn(dir);
+  assert.equal((await realShell(`cd ${JSON.stringify(dir)} && npm test`)).exitCode, 0);
+  const revert = await runRevertRed(realShell, dir, baseline, "npm test");
+  assert.notEqual(revert.exitCode, 0, "回退实现后测试应失败");
+  // 当前测试若在基线实现下也通过（测试没覆盖），revert-red 会变绿
+  writeFileSync(join(dir, "src/a.js"), FIXED);
+  writeFileSync(join(dir, "src/a.test.js"), `import assert from "node:assert/strict";\nimport test from "node:test";\ntest("空测试", () => assert.equal(1, 1));\n`);
+  const weak = await runRevertRed(realShell, dir, baseline, "npm test");
+  assert.equal(weak.exitCode, 0, "无覆盖测试在回退后仍通过 → 应判为 not-red");
+});
+
+test("fixFlow fast path：实现改对 + 门禁红→绿→红 通过，只跑一次实现节点", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const calls = [];
+  const engineer = {
+    sends: [],
+    send: async (text) => {
+      engineer.sends.push(text);
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "把 sum 改成返回 xs.length";
+    },
+  };
+  const agent = async (text, options) => {
+    calls.push(options.agentBot);
+    assert.equal(options.agentBot, "code-reviewer");
+    assert.match(text, /src\/a\.js/);
+    return { pass: true, blockers: [], warnings: [], summary: "通过" };
+  };
+  agent.create = () => engineer;
+  const phases = [];
+  const result = await fixFlow.run(
+    { task: "sum 少算一个元素", verifyCommand: "npm test" },
+    {
+      agent,
+      prompt: fakePrompt,
+      shell: realShellIn(dir),
+      phase: (name) => phases.push(name),
+      log: () => {},
+      run: { cwd: dir },
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, "fast");
+  assert.equal(result.rounds, 1);
+  assert.equal(result.checks.revertRed, "red-ok");
+  assert.equal(result.checks.reviewPaths, "ok(0/0)");
+  assert.equal(engineer.sends.length, 1);
+  assert.deepEqual(calls, ["code-reviewer"]);
+  assert.deepEqual(phases, ["fix (fast)", "review fast"]);
+});
+
+test("fixFlow 测试文件锁定：改了测试直接被门禁判失败", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = {
+    sends: [],
+    send: async (text) => {
+      engineer.sends.push(text);
+      // 作弊：把测试改松
+      writeFileSync(join(dir, "src/a.test.js"), `import assert from "node:assert/strict";\nimport test from "node:test";\ntest("ok", () => assert.equal(1, 1));\n`);
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "改了测试";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    throw new Error(`unexpected bot ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "修 bug", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.history.join("\n"), /测试文件被改动/);
+  assert.deepEqual(result.checks.testFilesTouched, ["src/a.test.js"]);
+});
+
+test("fixFlow revert-red：测试没覆盖改动时门禁判定失败", async () => {
+  const weakTest = `import assert from "node:assert/strict";\nimport test from "node:test";\ntest("空测试", () => assert.equal(1, 1));\n`;
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": weakTest });
+  const engineer = {
+    sends: [],
+    send: async () => {
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "改了实现，但测试是空的";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    throw new Error(`unexpected bot ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "修 bug", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.history.join("\n"), /revert-red 未变红/);
+});
+
+
+test("isTestPath 覆盖 Python/Go/Ruby/Java 测试命名", () => {
+  for (const path of [
+    "viewer/test_server.py",
+    "viewer/server_test.py",
+    "viewer/conftest.py",
+    "pkg/handler_test.go",
+    "spec/model_spec.rb",
+    "src/FooTest.java",
+    "src/FooTests.kt",
+    "src/__snapshots__/a.snap",
+  ]) {
+    assert.equal(isTestPath(path), true, path);
+  }
+  for (const path of ["viewer/server.py", "src/attest.js", "docs/contests.md"]) {
+    assert.equal(isTestPath(path), false, path);
+  }
+});
+
+test("snapshotBaseline 超过文件数/体积上限时返回 skipped", () => {
+  const dir = makeGitRepo({ "a.js": "1", "b.js": "2", "c.js": "3" });
+  const files = repoFiles(dir);
+  assert.match(snapshotBaseline(dir, files, { maxFiles: 2, maxBytes: 1024 }).skipped, /repo too large/);
+  assert.match(snapshotBaseline(dir, files, { maxFiles: 99, maxBytes: 2 }).skipped, /repo too large/);
+  assert.equal(snapshotBaseline(dir, files, { maxFiles: 99, maxBytes: 1024 }).files.length, 3);
+});
+
+test("restoreBaseline 回滚改动并删除新增非测试文件", () => {
+  const dir = makeGitRepo({ "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  writeFileSync(join(dir, "src/a.js"), FIXED);
+  writeFileSync(join(dir, "src/extra.js"), "export const e = 1;\n");
+  const undone = restoreBaseline(dir, baseline);
+  assert.deepEqual(undone.restored, ["src/a.js"]);
+  assert.deepEqual(undone.removed, ["src/extra.js"]);
+  assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), BUGGY);
+  assert.equal(existsSync(join(dir, "src/extra.js")), false);
+});
+
+test("runRevertRed：临时环境无法复现门禁通过时标记 unreliable 而不是 red-ok", async () => {
+  // .env 是 gitignore 的运行时依赖，临时副本里没有 → sanity 预检失败
+  const dir = makeGitRepo({
+    ".gitignore": ".env\n",
+    "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test" } }),
+    "src/a.js": BUGGY,
+    "src/a.test.js": TEST_SRC,
+    "env-check.test.js": `import assert from "node:assert/strict";\nimport { existsSync } from "node:fs";\nimport test from "node:test";\ntest("env", () => assert.equal(existsSync(".env"), true));\n`,
+  });
+  writeFileSync(join(dir, ".env"), "SECRET=1\n");
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  writeFileSync(join(dir, "src/a.js"), FIXED);
+  const gate = await realShellIn(dir)("npm test");
+  assert.equal(gate.exitCode, 0, "工作区内门禁应通过");
+  const revert = await runRevertRed(realShellIn(dir), dir, baseline, "npm test");
+  assert.match(revert.unreliable ?? "", /临时副本无法复现门禁通过/);
+  assert.equal(revert.exitCode, undefined);
+});
+
+test("fixFlow：mode=fast 没有 verifyCommand 时降级 full（不跳过门禁）", async () => {
+  const { ctx, phases } = fakeContext([
+    { bot: "troubleshooter", value: diagnose },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ]);
+  const result = await fixFlow.run({ task: "修 bug", mode: "fast" }, ctx);
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, "full");
+  assert.ok(phases.includes("diagnose"));
+  assert.match(result.history.join("\n"), /已降级为 full/);
+});
+
+test("fixFlow：fast 失败升级全流程前把文件回滚到基线", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let diagnoseSaw = null;
+  const sends = [];
+  const engineer = {
+    send: async (text) => {
+      sends.push(text);
+      if (sends.length === 1) {
+        // fast 轮写错，门禁会失败
+        writeFileSync(join(dir, "src/a.js"), "export const sum = (xs) => 0;\n");
+        return "改错了";
+      }
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "这次改对了";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") {
+      diagnoseSaw = readFileSync(join(dir, "src/a.js"), "utf8");
+      return diagnose;
+    }
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return { pass: true, blockers: [], warnings: [], summary: "ok" };
+    throw new Error(`unexpected bot ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 2 },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(diagnoseSaw, BUGGY, "诊断节点应看到基线代码，而不是 fast 轮的错误改动");
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, "full");
+  assert.match(result.history.join("\n"), /回滚到基线/);
 });
