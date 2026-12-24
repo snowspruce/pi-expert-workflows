@@ -10,12 +10,48 @@
  *
  * bot 文件查找顺序：项目 .pi/agents/<name>.md → 全局 <agentDir>/agents/<name>.md。
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
+/** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
+export const WORKFLOW_VERSION = "0.2.0";
+
+/** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
+export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
+  .update(readFileSync(fileURLToPath(import.meta.url)))
+  .digest("hex")
+  .slice(0, 12)}`;
+
 const BOT_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+/**
+ * 项目级默认值：<cwd>/.pi/expert-workflows.json
+ * 支持 verifyCommand / maxRounds / ui；显式入参覆盖它。
+ */
+export function readProjectDefaults(cwd) {
+  if (!cwd) return {};
+  const file = join(cwd, ".pi", "expert-workflows.json");
+  if (!existsSync(file)) return {};
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`Invalid project workflow defaults at ${file}: ${error.message}`);
+  }
+  const defaults = {};
+  if (typeof raw.verifyCommand === "string" && raw.verifyCommand.trim()) {
+    defaults.verifyCommand = raw.verifyCommand.trim();
+  }
+  if (Number.isInteger(raw.maxRounds) && raw.maxRounds >= 1 && raw.maxRounds <= 5) {
+    defaults.maxRounds = raw.maxRounds;
+  }
+  if (typeof raw.ui === "boolean") defaults.ui = raw.ui;
+  return defaults;
+}
 
 export function parseBotMarkdown(text) {
   const match = BOT_FRONTMATTER.exec(text);
@@ -211,12 +247,15 @@ export const fixFlow = {
       verify: verifySchema,
       review: reviewSchema,
       gate: gateSchema,
+      implementation: { type: "string" },
       history: strings,
     },
-    ["ok", "rounds", "rootCause", "history"],
+    ["ok", "rounds", "rootCause", "implementation", "history"],
   ),
   async run(input, { agent, prompt, shell, phase, log, run }) {
-    const maxRounds = input.maxRounds ?? 2;
+    const defaults = readProjectDefaults(run.cwd);
+    const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
+    const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
     const cwd = run.cwd;
     const extra = contextBlock(input.context);
 
@@ -298,14 +337,14 @@ ${input.task}${extra}
             task: input.task,
             change: clip(changeSummary, 3000),
             rootCause: diagnose.rootCause,
-            gateHint: input.verifyCommand ? `\n\n项目校验命令：${input.verifyCommand}（宿主会另行独立执行）` : "",
+            gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
           },
         ),
         { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema },
       );
 
-      if (input.verifyCommand) {
-        lastGate = await runGate(shell, input.verifyCommand);
+      if (verifyCommand) {
+        lastGate = await runGate(shell, verifyCommand);
       }
 
       const verified = lastVerify.passed && (lastGate === undefined || lastGate.exitCode === 0);
@@ -359,6 +398,7 @@ ${input.task}${extra}
           verify: lastVerify,
           review: lastReview,
           ...(lastGate ? { gate: lastGate } : {}),
+          implementation: IMPLEMENTATION,
           history,
         };
       }
@@ -375,6 +415,7 @@ ${input.task}${extra}
       ...(lastVerify ? { verify: lastVerify } : {}),
       ...(lastReview ? { review: lastReview } : {}),
       ...(lastGate ? { gate: lastGate } : {}),
+      implementation: IMPLEMENTATION,
       history,
     };
   },
@@ -404,12 +445,16 @@ export const featureFlow = {
       review: reviewSchema,
       ui: uiSchema,
       gate: gateSchema,
+      implementation: { type: "string" },
       history: strings,
     },
-    ["ok", "rounds", "history"],
+    ["ok", "rounds", "implementation", "history"],
   ),
   async run(input, { agent, prompt, shell, phase, log, run }) {
-    const maxRounds = input.maxRounds ?? 2;
+    const defaults = readProjectDefaults(run.cwd);
+    const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
+    const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
+    const ui = input.ui ?? defaults.ui ?? false;
     const cwd = run.cwd;
     const extra = contextBlock(input.context);
 
@@ -497,14 +542,14 @@ ${input.task}${extra}
             task: input.task,
             change: clip(changeSummary, 3000),
             tests: (research.testCommands ?? []).join("; ") || "(未提供)",
-            gateHint: input.verifyCommand ? `\n\n项目校验命令：${input.verifyCommand}（宿主会另行独立执行）` : "",
+            gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
           },
         ),
         { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema },
       );
 
-      if (input.verifyCommand) {
-        lastGate = await runGate(shell, input.verifyCommand);
+      if (verifyCommand) {
+        lastGate = await runGate(shell, verifyCommand);
       }
 
       const verified = lastVerify.passed && (lastGate === undefined || lastGate.exitCode === 0);
@@ -551,7 +596,7 @@ ${input.task}${extra}
         continue;
       }
 
-      if (input.ui) {
+      if (ui) {
         phase(`ui ${round}`);
         lastUi = await agent(
           prompt(
@@ -589,6 +634,7 @@ ${input.task}${extra}
         review: lastReview,
         ...(lastUi ? { ui: lastUi } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
+        implementation: IMPLEMENTATION,
         history,
       };
     }
@@ -603,6 +649,7 @@ ${input.task}${extra}
       ...(lastReview ? { review: lastReview } : {}),
       ...(lastUi ? { ui: lastUi } : {}),
       ...(lastGate ? { gate: lastGate } : {}),
+      implementation: IMPLEMENTATION,
       history,
     };
   },
@@ -610,7 +657,7 @@ ${input.task}${extra}
 
 export const expertWorkflowsExtension = {
   source: import.meta.url,
-  version: "0.1.0",
+  version: WORKFLOW_VERSION,
   headline: "Expert fix/feature workflows with agent-bot binding",
   functions: { fixFlow, featureFlow },
   agentPreparationHooks: {

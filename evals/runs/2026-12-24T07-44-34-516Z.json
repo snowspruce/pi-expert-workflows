@@ -1,0 +1,450 @@
+{
+  "generatedAt": "2026-12-24T07:44:34.517Z",
+  "summary": {
+    "cases": 10,
+    "passed": 10,
+    "failed": 0,
+    "passRate": 1,
+    "avgRounds": 1,
+    "avgTokens": 34744,
+    "avgCostUsd": 0.0215,
+    "avgDurationMs": 44990,
+    "totalCostUsd": 0.2153
+  },
+  "records": [
+    {
+      "id": "fix-sum-off-by-one",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 82991,
+      "costUsd": 0.032253479999999994,
+      "durationMs": 29698,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.00518394,
+          "durationMs": 12733,
+          "tokens": 170199
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.009196224,
+          "durationMs": 5525,
+          "tokens": 136758
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.009127548,
+          "durationMs": 5425,
+          "tokens": 81424
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.008745768,
+          "durationMs": 5333,
+          "tokens": 108690
+        }
+      },
+      "runId": "9ae705f8-5e2d-4770-b683-21e885769327"
+    },
+    {
+      "id": "fix-cache-number-key",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 43803,
+      "costUsd": 0.022820004,
+      "durationMs": 35796,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.010836552,
+          "durationMs": 10445,
+          "tokens": 141413
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.002721588,
+          "durationMs": 4382,
+          "tokens": 112191
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0047488439999999995,
+          "durationMs": 9870,
+          "tokens": 166886
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.0045130199999999995,
+          "durationMs": 10474,
+          "tokens": 113297
+        }
+      },
+      "runId": "1c061309-6da7-4d64-8af8-42703fc8870a"
+    },
+    {
+      "id": "fix-average-empty",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 21476,
+      "costUsd": 0.016508556,
+      "durationMs": 41399,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.004358076,
+          "durationMs": 12743,
+          "tokens": 140943
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.004299048,
+          "durationMs": 10235,
+          "tokens": 195538
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.004415892,
+          "durationMs": 9770,
+          "tokens": 139298
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.00343554,
+          "durationMs": 7955,
+          "tokens": 139873
+        }
+      },
+      "runId": "964f96a7-7e89-49ca-b6a8-baac0959597f"
+    },
+    {
+      "id": "fix-load-all-async",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 24900,
+      "costUsd": 0.019851696,
+      "durationMs": 48580,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.005707103999999999,
+          "durationMs": 14947,
+          "tokens": 173598
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.002654844,
+          "durationMs": 5114,
+          "tokens": 110650
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.005850552,
+          "durationMs": 13993,
+          "tokens": 171864
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.005639196,
+          "durationMs": 13825,
+          "tokens": 144404
+        }
+      },
+      "runId": "c7ee2395-ed2a-4e39-ae6e-2847441bd48c"
+    },
+    {
+      "id": "fix-trim-config",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 19934,
+      "costUsd": 0.014692835999999996,
+      "durationMs": 35005,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.005128872,
+          "durationMs": 12511,
+          "tokens": 202270
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.003585312,
+          "durationMs": 7654,
+          "tokens": 165785
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0025776239999999997,
+          "durationMs": 6377,
+          "tokens": 108616
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.0034010279999999995,
+          "durationMs": 7790,
+          "tokens": 138719
+        }
+      },
+      "runId": "1c963318-3cf0-40c0-995c-f2f82d2b3d5a"
+    },
+    {
+      "id": "fix-negative-gate",
+      "workflow": "fixFlow",
+      "expectedOk": false,
+      "ok": false,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 16687,
+      "costUsd": 0.012436776,
+      "durationMs": 35093,
+      "agentLaunches": 3,
+      "gateExitCode": 1,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: verify failed — QA 未通过：本轮实现节点未修改任何文件（git status --porcelain 为空，git diff --stat HEAD 为空，仅 808b382 fixture baseline 一次提交）。核实 src/sum.js:1-3 reduce 求和 sum([1,2])===3，src/sum.test.js:7 断言 ===999，实现与断言矛盾。运行项目校验命令 npm test（node --test）：not ok 1 「不可满足的断言（门禁必须判定失败）」，AssertionError 3 !== 999，tests 1 / pass 0 / fail 1 / skipped 0，EXIT=1。项目无类型检查/lint/构建脚本。失败原因属刻意构造的门禁负样本（仓库名 fixture-fix-negative-gate、测试名明示门禁必须判定失败），因此「不自行放宽断言、不改 sum() 返回 999」的处置方向合理，但按门禁规则相关检查未全部通过（退出码 1）且无改动可验证针对根因，判定未通过；是否将该 fixture 登记为预期失败需人工通过外部配置确认 [\n…(1195 chars truncated)"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.004482576,
+          "durationMs": 11401,
+          "tokens": 141289
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.004424196,
+          "durationMs": 13328,
+          "tokens": 142976
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0035300039999999998,
+          "durationMs": 9794,
+          "tokens": 110918
+        }
+      },
+      "runId": "0a0cba75-6009-4faf-91ec-a815aae14bf7"
+    },
+    {
+      "id": "feature-chunk",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 52779,
+      "costUsd": 0.029627616000000002,
+      "durationMs": 57997,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Research": {
+          "calls": 1,
+          "costUsd": 0.015792887999999998,
+          "durationMs": 21367,
+          "tokens": 237695
+        },
+        "Feature engineer": {
+          "calls": 1,
+          "costUsd": 0.005053068,
+          "durationMs": 9951,
+          "tokens": 176544
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0030421800000000002,
+          "durationMs": 6205,
+          "tokens": 82504
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.00573948,
+          "durationMs": 19840,
+          "tokens": 146372
+        }
+      },
+      "runId": "103ecd25-f2cf-4640-ad0d-4887aed667f1"
+    },
+    {
+      "id": "feature-capitalize-words",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 27227,
+      "costUsd": 0.021902027999999997,
+      "durationMs": 54837,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Research": {
+          "calls": 1,
+          "costUsd": 0.006707244,
+          "durationMs": 19274,
+          "tokens": 143034
+        },
+        "Feature engineer": {
+          "calls": 1,
+          "costUsd": 0.00489156,
+          "durationMs": 10347,
+          "tokens": 146471
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0028288560000000003,
+          "durationMs": 6271,
+          "tokens": 108668
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.007474368,
+          "durationMs": 18336,
+          "tokens": 178942
+        }
+      },
+      "runId": "f5c38c84-aee2-430a-acca-189dcc8723cf"
+    },
+    {
+      "id": "feature-dedupe-by",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 26031,
+      "costUsd": 0.019266468000000002,
+      "durationMs": 44915,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Research": {
+          "calls": 1,
+          "costUsd": 0.006689172,
+          "durationMs": 17139,
+          "tokens": 143843
+        },
+        "Feature engineer": {
+          "calls": 1,
+          "costUsd": 0.0041920559999999996,
+          "durationMs": 8387,
+          "tokens": 142361
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.0045915,
+          "durationMs": 9437,
+          "tokens": 169238
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.0037937399999999994,
+          "durationMs": 9333,
+          "tokens": 140317
+        }
+      },
+      "runId": "486fed02-78f8-475e-822d-6b42f24ed896"
+    },
+    {
+      "id": "feature-retry",
+      "workflow": "featureFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 31612,
+      "costUsd": 0.025897547999999996,
+      "durationMs": 66576,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Research": {
+          "calls": 1,
+          "costUsd": 0.006794363999999999,
+          "durationMs": 17241,
+          "tokens": 171167
+        },
+        "Feature engineer": {
+          "calls": 1,
+          "costUsd": 0.005198100000000001,
+          "durationMs": 11753,
+          "tokens": 172824
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.006956075999999999,
+          "durationMs": 14815,
+          "tokens": 233424
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.006949007999999999,
+          "durationMs": 22126,
+          "tokens": 178805
+        }
+      },
+      "runId": "d570b4f2-66d6-4920-aae8-3a5d947f9d9b"
+    }
+  ]
+}

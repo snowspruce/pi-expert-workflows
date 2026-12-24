@@ -1,0 +1,8 @@
+{
+	"name": "fixture-feature-dedupe-by",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

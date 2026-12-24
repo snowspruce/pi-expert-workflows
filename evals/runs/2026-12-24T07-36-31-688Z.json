@@ -1,0 +1,60 @@
+{
+  "generatedAt": "2026-12-24T07:36:31.689Z",
+  "summary": {
+    "cases": 1,
+    "passed": 1,
+    "failed": 0,
+    "passRate": 1,
+    "avgRounds": 1,
+    "avgTokens": 103476,
+    "avgCostUsd": 0.0374,
+    "avgDurationMs": 25865,
+    "totalCostUsd": 0.0374
+  },
+  "records": [
+    {
+      "id": "fix-average-empty",
+      "workflow": "fixFlow",
+      "expectedOk": true,
+      "ok": true,
+      "verdict": "pass",
+      "rounds": 1,
+      "tokens": 103476,
+      "costUsd": 0.03737428799999999,
+      "durationMs": 25865,
+      "agentLaunches": 4,
+      "gateExitCode": 0,
+      "implementation": "0.2.0+a8f1e7498ae0",
+      "history": [
+        "round 1: passed"
+      ],
+      "roleCost": {
+        "Diagnose": {
+          "calls": 1,
+          "costUsd": 0.00977754,
+          "durationMs": 7675,
+          "tokens": 110267
+        },
+        "Fix engineer": {
+          "calls": 1,
+          "costUsd": 0.009313847999999998,
+          "durationMs": 5249,
+          "tokens": 135981
+        },
+        "Verify": {
+          "calls": 1,
+          "costUsd": 0.009272220000000001,
+          "durationMs": 6572,
+          "tokens": 107550
+        },
+        "Review": {
+          "calls": 1,
+          "costUsd": 0.00901068,
+          "durationMs": 5686,
+          "tokens": 81326
+        }
+      },
+      "runId": "3c88fd0e-14eb-4a55-b0f5-0c0025a7f327"
+    }
+  ]
+}

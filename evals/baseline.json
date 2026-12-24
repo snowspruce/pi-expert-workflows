@@ -1,0 +1,14 @@
+{
+  "generatedAt": "2026-12-24T07:44:34.518Z",
+  "source": "/Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-24T07-44-34-516Z.json",
+  "cases": 10,
+  "implementation": "0.2.0+a8f1e7498ae0",
+  "passed": 10,
+  "failed": 0,
+  "passRate": 1,
+  "avgRounds": 1,
+  "avgTokens": 34744,
+  "avgCostUsd": 0.0215,
+  "avgDurationMs": 44990,
+  "totalCostUsd": 0.2153
+}

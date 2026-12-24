@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import registerExtension, {
+  IMPLEMENTATION,
+  WORKFLOW_VERSION,
   expertWorkflowsExtension,
   featureFlow,
   fixFlow,
   parseBotMarkdown,
   prepareAgentBot,
+  readProjectDefaults,
 } from "./index.js";
 
 const AGENT_DIR = join(homedir(), ".pi", "agent");
@@ -71,7 +75,7 @@ function fakePrompt(template, values) {
   return template.replace(/\{(\w+)\}/g, (_, key) => String(values?.[key] ?? `{${key}}`));
 }
 
-function fakeContext(script) {
+function fakeContext(script, cwd = "/tmp/repo") {
   const calls = [];
   const phases = [];
   const logs = [];
@@ -100,7 +104,7 @@ function fakeContext(script) {
       shell: async (command) => ({ exitCode: 0, stdout: "ok", stderr: "", command }),
       phase: (name) => phases.push(name),
       log: (message) => logs.push(message),
-      run: { cwd: "/tmp/repo" },
+      run: { cwd: cwd },
     },
   };
 }
@@ -215,4 +219,82 @@ test("两个 workflow 的 input schema 拒绝缺 task 的调用", () => {
   }
   assert.equal(expertWorkflowsExtension.functions.fixFlow, fixFlow);
   assert.equal(expertWorkflowsExtension.functions.featureFlow, featureFlow);
+});
+
+test("结果带 implementation 版本+源码哈希", async () => {
+  assert.match(IMPLEMENTATION, new RegExp(`^${WORKFLOW_VERSION.replace(/\./g, "\\.")}\\+[0-9a-f]{12}$`));
+  const { ctx } = fakeContext([
+    { bot: "troubleshooter", value: diagnose },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ]);
+  const result = await fixFlow.run({ task: "修 bug" }, ctx);
+  assert.equal(result.implementation, IMPLEMENTATION);
+  assert.ok(fixFlow.output.required.includes("implementation"));
+  assert.ok(featureFlow.output.required.includes("implementation"));
+});
+
+function projectDir(config) {
+  return projectDirRaw(JSON.stringify(config));
+}
+
+function projectDirRaw(text) {
+  const dir = mkdtempSync(join(tmpdir(), "wf-defaults-"));
+  mkdirSync(join(dir, ".pi"), { recursive: true });
+  writeFileSync(join(dir, ".pi", "expert-workflows.json"), text);
+  return dir;
+}
+
+test("readProjectDefaults 读取 verifyCommand / maxRounds / ui，过滤非法值", () => {
+  assert.deepEqual(readProjectDefaults(projectDir({ verifyCommand: " npm test ", maxRounds: 3, ui: true })), {
+    verifyCommand: "npm test",
+    maxRounds: 3,
+    ui: true,
+  });
+  assert.deepEqual(readProjectDefaults(projectDir({ maxRounds: 9, ui: "yes", verifyCommand: "" })), {});
+  assert.deepEqual(readProjectDefaults("/tmp/no-such-project-dir-xyz"), {});
+  assert.throws(() => readProjectDefaults(projectDirRaw("{oops")), /Invalid project workflow defaults/);
+});
+
+test("项目默认值：verifyCommand 与 maxRounds 生效，显式入参覆盖默认", async () => {
+  const dir = projectDir({ verifyCommand: "npm run check", maxRounds: 3 });
+  const { ctx } = fakeContext([
+    { bot: "troubleshooter", value: diagnose },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ], dir);
+  const calls = [];
+  ctx.shell = async (command) => {
+    calls.push(command);
+    return { exitCode: 0, stdout: "ok", stderr: "", command };
+  };
+  const result = await fixFlow.run({ task: "修 bug" }, ctx);
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ["npm run check"]);
+
+  const override = fakeContext([
+    { bot: "troubleshooter", value: diagnose },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ], dir);
+  const overrideCalls = [];
+  override.ctx.shell = async (command) => {
+    overrideCalls.push(command);
+    return { exitCode: 0, stdout: "ok", stderr: "", command };
+  };
+  await fixFlow.run({ task: "修 bug", verifyCommand: "node --test" }, override.ctx);
+  assert.deepEqual(overrideCalls, ["node --test"]);
+});
+
+test("项目默认 ui=true 时 featureFlow 自动跑 ui-operator 节点", async () => {
+  const dir = projectDir({ ui: true });
+  const { ctx, phases } = fakeContext([
+    { bot: "researcher", value: { summary: "s", relevantFiles: [], testCommands: [] } },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+    { bot: "ui-operator", value: { pass: true, issues: [], summary: "OK" } },
+  ], dir);
+  const result = await featureFlow.run({ task: "做页面" }, ctx);
+  assert.equal(result.ok, true);
+  assert.ok(phases.includes("ui 1"));
 });

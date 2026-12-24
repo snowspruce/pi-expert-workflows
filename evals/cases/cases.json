@@ -1,0 +1,63 @@
+[
+	{
+		"id": "fix-sum-off-by-one",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/sum.js 的 sum() 对数组少了最后一个元素（sum([1,2,3]) 得到 3）。修复它。"
+	},
+	{
+		"id": "fix-cache-number-key",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/cache.js 的 Cache.get 对数字 key 返回 undefined：set(2,'two') 之后 get(2) 取不到值。修复它。"
+	},
+	{
+		"id": "fix-average-empty",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/average.js 的 average([]) 返回 NaN，期望返回 0。修复它。"
+	},
+	{
+		"id": "fix-load-all-async",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/record.js 的 loadAll() 始终返回空数组，因为 async 回调在 forEach 里没被等待。修复它并保持结果顺序。"
+	},
+	{
+		"id": "fix-trim-config",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "src/config.js 的 parseConfig() 没有去掉 key 两侧空白，' port = 8080' 解析出的 key 是 ' port '。修复它。"
+	},
+	{
+		"id": "fix-negative-gate",
+		"workflow": "fixFlow",
+		"expectOk": false,
+		"maxRounds": 1,
+		"task": "src/sum.js 的 sum() 实现看起来正常，但 src/sum.test.js 断言 sum([1,2]) === 999 永远不成立。请判断是否可修。"
+	},
+	{
+		"id": "feature-chunk",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/chunk.js 的 chunk(items, size)：按 size 切分数组，最后一块保留余数；size 不是正整数时抛错（错误信息包含 size）。"
+	},
+	{
+		"id": "feature-capitalize-words",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/text.js 的 capitalizeWords(text)：按空白切分，每个词的第一个字母大写，其余字符保持原样，多个空格保留。"
+	},
+	{
+		"id": "feature-dedupe-by",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/dedupe.js 的 dedupeBy(items, keyOf)：按 keyOf(item) 去重，保留首次出现的元素。"
+	},
+	{
+		"id": "feature-retry",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 src/retry.js 的 async retry(fn, {maxAttempts, delayMs=0})：失败后重试，成功即返回；超过 maxAttempts 抛出最后一次错误。"
+	}
+]
