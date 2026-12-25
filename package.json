@@ -8,7 +8,8 @@
   "scripts": {
     "test": "node --test extensions/expert-workflows/index.test.mjs",
     "eval": "node scripts/eval.mjs",
-    "report": "node scripts/report.mjs"
+    "report": "node scripts/report.mjs",
+    "ci": "sh scripts/ci.sh"
   },
   "dependencies": {
     "pi-extensible-workflows": "^6.4.0"

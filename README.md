@@ -120,8 +120,12 @@ featureFlow:
 ## 测试
 
 ```sh
-npm test
+npm test        # 快速单测（55 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
+
+- 本地门禁：仓库配置了 `core.hooksPath=.githooks`，`git push` 前自动跑 `npm test`（`.githooks/pre-push`）
+- `.github/workflows/test.yml` 已就绪（node 22.19.0、`permissions: contents: read`、`npm ci && npm test`），但推送被 GitHub 拒绝（gh token 缺 `workflow` scope），暂以 `npm run ci` + pre-push hook 代替；token 刷新后 `git add .github` 提交即可启用
 
 38 条用例（`npm test`，自带 fixture bot，不依赖本机 `~/.pi/agent/agents`，干净环境/CI 可直接跑）：bot markdown 解析（含 YAML flow/block 的 tools）、准备钩子注入与权限限制、注册表可见性、门禁与回退循环（假 agent / 假 shell / 真 git 仓库）、测试锁与删除检测、控制文件与 `.pi` 配置锁定、revert-red（含 unreliable）、validateBlockers 行号与越界、项目默认值、implementation 版本记录。
 

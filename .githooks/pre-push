@@ -1,0 +1,4 @@
+#!/bin/sh
+# 本地门禁：push 前先跑单测（等价于暂未启用的 GitHub Actions 最小门禁）
+set -e
+npm test
