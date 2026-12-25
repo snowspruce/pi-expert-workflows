@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import registerExtension, {
@@ -2267,4 +2268,112 @@ test("0.23: gateProfile=balanced 允许 fixFlow 修改测试文件，strict 拒�
   assert.match(balanced.history.join("\n"), /gateProfile=balanced/);
   assert.equal(readProjectDefaults(projectDir({ gateProfile: "balanced" }), { trusted: true }).gateProfile, "balanced");
   assert.equal(readProjectDefaults(projectDir({ gateProfile: "nope" }), { trusted: true }).gateProfile, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// 0.23.0 保存脚本（workflows/*.js）执行语义回归
+// ---------------------------------------------------------------------------
+
+async function runSavedWorkflow(name, args, globals = {}) {
+  const source = readFileSync(join(import.meta.dirname, "..", "..", "workflows", name), "utf8");
+  const context = {
+    args,
+    phase: () => {},
+    log: () => {},
+    prompt: (template, values = {}) => String(template).replace(/\{(\w+)\}/g, (_, key) => String(values[key] ?? "")),
+    ...globals,
+  };
+  return await runInNewContext(`(async () => {\n${source}\n})()`, context, { filename: name });
+}
+
+test("0.23: 保存脚本 fanout-audit 正确使用 pipeline 并汇总", async () => {
+  const calls = [];
+  const pipeline = async (op, items, stages) => {
+    calls.push({ op, keys: Object.keys(items), stages: Object.keys(stages) });
+    const out = {};
+    for (const [key, item] of Object.entries(items)) out[key] = await stages.audit(item);
+    return out;
+  };
+  const agent = async (text, opts) => {
+    calls.push({ agent: opts.label, text });
+    return `report:${opts.label}`;
+  };
+  const result = await runSavedWorkflow(
+    "fanout-audit.js",
+    { items: ["src/a.js", "src/b.js"], question: "检查鉴权" },
+    { pipeline, agent },
+  );
+  assert.equal(result.items, 2);
+  assert.equal(result.reports.length, 2);
+  assert.match(result.summary, /report:Synthesize/);
+  assert.deepEqual(calls[0], { op: "audit", keys: ["item1", "item2"], stages: ["audit"] });
+  assert.equal(calls.filter((c) => c.agent).length, 3);
+});
+
+test("0.23: 保存脚本 batch-migrate 的 shell 带 600s 超时并执行总门禁", async () => {
+  const shellCalls = [];
+  const pipeline = async (op, items, stages) => {
+    const out = {};
+    for (const [key, item] of Object.entries(items)) out[key] = await stages.migrate(item);
+    return out;
+  };
+  const shell = async (command, options) => {
+    shellCalls.push({ command, options });
+    return { exitCode: 1, stdout: "failed", stderr: "boom" };
+  };
+  const agent = async (_text, opts) => `changed:${opts.label}`;
+  const result = await runSavedWorkflow(
+    "batch-migrate.js",
+    { items: ["a.ts", "b.ts"], instruction: "迁移", verifyCommand: "npm test" },
+    { pipeline, agent, shell },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.length, 1);
+  assert.equal(shellCalls.length, 1);
+  assert.equal(shellCalls[0].command, "npm test");
+  assert.equal(shellCalls[0].options.timeoutMs, 600000);
+});
+
+test("0.23: 保存脚本 fix-until-green 循环到门禁通过且 shell 带超时", async () => {
+  let shellCount = 0;
+  const shellCalls = [];
+  const shell = async (command, options) => {
+    shellCount += 1;
+    shellCalls.push({ command, options });
+    return { exitCode: shellCount === 1 ? 1 : 0, stdout: "out", stderr: "err" };
+  };
+  const agentCalls = [];
+  const agent = async (_text, opts) => {
+    agentCalls.push(opts.label);
+    return "ok";
+  };
+  const result = await runSavedWorkflow(
+    "fix-until-green.js",
+    { task: "修 bug", verifyCommand: "npm test", maxIterations: 3 },
+    { agent, shell },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.rounds, 2);
+  assert.equal(agentCalls.length, 2);
+  assert.equal(shellCalls.length, 2);
+  assert.deepEqual(shellCalls.map((c) => c.options.timeoutMs), [600000, 600000]);
+});
+
+test("0.23: 保存脚本 research-synthesize 并行多视角并汇总", async () => {
+  const parallelCalls = [];
+  const parallel = async (op, tasks) => {
+    parallelCalls.push({ op, keys: Object.keys(tasks) });
+    const out = {};
+    for (const [key, fn] of Object.entries(tasks)) out[key] = await fn();
+    return out;
+  };
+  const agent = async (_text, opts) => `view:${opts.label}`;
+  const result = await runSavedWorkflow(
+    "research-synthesize.js",
+    { question: "如何做 X", angles: ["代码", "风险"] },
+    { parallel, agent },
+  );
+  assert.equal(result.angles.length, 2);
+  assert.deepEqual(parallelCalls, [{ op: "research", keys: ["angle1", "angle2"] }]);
+  assert.match(result.summary, /view:Synthesize/);
 });

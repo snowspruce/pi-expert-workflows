@@ -156,7 +156,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
-- 0.23.0 泛化增强：bot 工具/skills 按会话能力协商（缺失工具自动剔除并提示，支持 bot `skills:`/`inherit`）；fixFlow 支持受信项目 `gateProfile:"balanced"`；`timeoutMs` 显式上限放宽到 30min（>300s 仍 warn）；prompts/skill/AGENTS 增加启动前路由自检（需改测试/MCP/skill/探索调研/超大任务不走固定流程）。
+- 0.23.0 泛化增强：bot 工具/skills 按会话能力协商（缺失工具自动剔除并提示，支持 bot `skills:`/`inherit`）；fixFlow 支持受信项目 `gateProfile:"balanced"`；`timeoutMs` 显式上限放宽到 30min（>300s 仍 warn）；prompts/skill/AGENTS 增加启动前路由自检（需改测试/MCP/skill/探索调研/超大任务不走固定流程）；新增 4 个 `workflows/*.js` 保存脚本的 vm 执行语义测试（pipeline/parallel/shell timeout/修复循环）。
 - 0.22.0 二次审查修复：`nativePipelineFlow` 独立默认预算（避免默认 `agentLaunches 12` 在 wave 多任务必然 `budget_exhausted`）；`stampResumeGuard` 对无 args 的 scriptPath/args 脚本补戳；`mergeReviewPair` 保留 `needsHuman`；eval 负例排除门禁 `-1` 超时；并发锁按 `git rev-parse --show-toplevel` 对齐同一仓库子目录；`checks` 新增 `gateRuns` 区分门禁次数与 verify 总执行次数；保存脚本 `shell()` 加 600s 超时；修正 README/AGENTS 口径与 skill 的 schema-guardian 说明。
 - 0.21.0 Agent bot 审查修复：`AGENT_DECISION_POLICY` 增加“bot 角色说明与 workflow 宿主约束冲突时以宿主为准”；`qa`/`researcher`/`fullstack-engineer`/`troubleshooter`/`ui-operator`/`code-reviewer` 清除 `SKILL.md` 死引用与遗留 `async:true`，去掉“完整跑全量测试/全局扫描/必须 lint/typecheck”等冲突硬要求，`ui-operator` 改为按实际可用工具并支持无浏览器截图降级；native bots 标注仅限 pi-eink 且 `native-ios-ui-engineer` 显式要求 `DESIGN.md`/冻结 DesignSystem；`schema-guardian` 标注仅限 suhehui/PostgreSQL 并改用环境变量测试库；nightly eval 补装并启用 `pi-web-access`；仓库 `agents/`（11 个）与用户目录同步并由单测校验；`schema-guardian` 为本地 suhehui 专用 bot，不在仓库内。
 - 0.20.0 动态 workflow 与防失控：`scriptPath` 支持默认预算/resume 戳、未知 bot 报错列可用 bot（`listAvailableBots`）；`timeoutMs` 上限收紧到 600000 且 >300000 写 warn、默认预算收紧到 250k/500k tokens 与 6/12 launches；engineer/research prompt 与 `/fix` `/feature` 模板加入任务拆分前置检查、禁止实现阶段跑 >120s 全量渲染/测试/verifyCommand；新增 `skills/workflow-authoring`、`/workflow` 命令、`workflows/*.js` 保存脚本示例。
@@ -170,7 +170,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 ## 测试
 
 ```sh
-npm test        # 快速单测（99 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（103 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 
