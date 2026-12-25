@@ -24,6 +24,9 @@ import registerExtension, {
   resolveBotFile,
   isControlPath,
   isWorkflowConfigPath,
+  injectDefaultBudget,
+  registerBudgetHook,
+  DEFAULT_WORKFLOW_BUDGET,
   hashWorkflowConfigs,
   diffWorkflowConfigs,
   runRevertRed,
@@ -1315,4 +1318,125 @@ test("worktree 隔离：失败不应用改动回主工作区", async () => {
   assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), BUGGY, "失败时主工作区不应被改动");
   assert.equal(readFileSync(join(wtPath, "src/a.js"), "utf8"), "export const broken = true;\n");
   assert.match(result.history.join("\n"), /未应用回主工作区/);
+});
+
+// ---------------------------------------------------------------------------
+// P0-5 预算默认注入 / P1-8 审批门
+// ---------------------------------------------------------------------------
+
+test("injectDefaultBudget：只给三条固定流程补 budget，且不覆盖已有 budget", () => {
+  const fixInput = { script: "return await fixFlow(args)", args: { task: "x" } };
+  const injected = injectDefaultBudget(fixInput);
+  assert.deepEqual(injected, DEFAULT_WORKFLOW_BUDGET);
+  assert.deepEqual(fixInput.budget, DEFAULT_WORKFLOW_BUDGET);
+
+  const existing = { script: "return await featureFlow(args)", budget: { tokens: { soft: 1, hard: 2 } } };
+  assert.equal(injectDefaultBudget(existing), undefined);
+  assert.deepEqual(existing.budget, { tokens: { soft: 1, hard: 2 } });
+
+  const other = { script: "return await reviewLoop(args)" };
+  assert.equal(injectDefaultBudget(other), undefined);
+  assert.equal(other.budget, undefined);
+
+  const native = { script: "return await nativePipelineFlow(args)" };
+  assert.ok(injectDefaultBudget(native));
+});
+
+test("扩展 default export 注册 tool_call 钩子注入默认预算", async () => {
+  const handlers = {};
+  registerBudgetHook({ on: (event, handler) => { handlers[event] = handler; } });
+  assert.equal(typeof handlers.tool_call, "function");
+  const workflowCall = { toolName: "workflow", input: { script: "return await fixFlow(args)", args: {} } };
+  await handlers.tool_call(workflowCall);
+  assert.deepEqual(workflowCall.input.budget, DEFAULT_WORKFLOW_BUDGET);
+  const otherCall = { toolName: "bash", input: { command: "ls" } };
+  await handlers.tool_call(otherCall);
+  assert.equal(otherCall.input.budget, undefined);
+});
+
+test("审批门：pre-fix 拒绝则不调用 engineer", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const engineer = { sends: [], send: async () => "should not run" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const approvals = [];
+  const checkpoint = async (payload) => { approvals.push(payload); return false; };
+  const result = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", approval: "pre-fix" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), checkpoint, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.rounds, 0);
+  assert.equal(engineer.sends.length, 0);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].name, "approve-before-write");
+  assert.match(result.history.join("\n"), /approval: approve-before-write 被拒绝/);
+});
+
+test("审批门：pre-fix + final 都批准才 ok；final 拒绝时不 ok", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const mkAgent = () => {
+    const engineer = { sends: [], send: async () => "done" };
+    const agent = async (text, options) => {
+      if (options.agentBot === "troubleshooter") return diagnose;
+      if (options.agentBot === "qa") return verifyPass;
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => engineer;
+    return { agent, engineer };
+  };
+  const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+
+  const first = mkAgent();
+  const seen = [];
+  const resOk = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", approval: "both" },
+    { agent: first.agent, prompt: fakePrompt, shell: shellOk, checkpoint: async (p) => { seen.push(p.name); return true; }, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(resOk.ok, true);
+  assert.deepEqual(seen, ["approve-before-write", "approve-final"]);
+
+  const second = mkAgent();
+  let call = 0;
+  const resDeny = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", approval: "both" },
+    { agent: second.agent, prompt: fakePrompt, shell: shellOk, checkpoint: async () => { call += 1; return call === 1; }, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(resDeny.ok, false);
+  assert.match(resDeny.history.join("\n"), /approve-final 被拒绝/);
+});
+
+test("featureFlow 审批门 final 拒绝在成功前拦下", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n", "src/a.test.js": TEST_SRC });
+  const engineer = { sends: [], send: async () => "done" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "researcher") return { summary: "plan", relevantFiles: [], testCommands: [] };
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+  const names = [];
+  const result = await featureFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, approval: "final" },
+    { agent, prompt: fakePrompt, shell: shellOk, checkpoint: async (p) => { names.push(p.name); return false; }, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.deepEqual(names, ["approve-final"]);
+  assert.match(result.history.join("\n"), /approve-final 被拒绝/);
+});
+
+test("readProjectDefaults 读取 approval", () => {
+  const defaults = readProjectDefaults(projectDir({ approval: "both", parallel: true, isolate: false }), { trusted: true });
+  assert.equal(defaults.approval, "both");
+  assert.equal(defaults.parallel, true);
+  assert.equal(defaults.isolate, false);
+  assert.equal(readProjectDefaults(projectDir({ approval: "bogus" }), { trusted: true }).approval, undefined);
 });

@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-inventory-reservation",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

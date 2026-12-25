@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.10.0";
+export const WORKFLOW_VERSION = "0.11.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -114,6 +114,7 @@ export function readProjectDefaults(cwd, options = {}) {
   if (typeof raw.ui === "boolean") defaults.ui = raw.ui;
   if (typeof raw.parallel === "boolean") defaults.parallel = raw.parallel;
   if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
+  if (["never", "pre-fix", "final", "both"].includes(raw.approval)) defaults.approval = raw.approval;
   if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
     const models = {};
     for (const key of ["diagnose", "research", "engineer", "verify", "review", "ui"]) {
@@ -807,8 +808,54 @@ ${change}
 ${reviewPromptRules}`;
 
 // ---------------------------------------------------------------------------
-// 模型分层 / 并行扇出 / worktree 隔离（P0 优化）
+// 默认预算注入（P0：prompt 模板漏传 budget 时的兜底，由 Pi tool_call 钩子调用）
 // ---------------------------------------------------------------------------
+
+export const DEFAULT_WORKFLOW_BUDGET = {
+  tokens: { soft: 400000, hard: 800000 },
+  agentLaunches: { soft: 10, hard: 20 },
+  durationMs: { soft: 3600000, hard: 7200000 },
+};
+
+/** 只对 fixFlow/featureFlow/nativePipelineFlow 的调用注入默认预算；调用方已传 budget 或非这三条流程→不动。 */
+export function injectDefaultBudget(input) {
+  if (!input || typeof input !== "object" || input.budget !== undefined) return undefined;
+  const script = typeof input.script === "string" ? input.script : "";
+  if (!/\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(script)) return undefined;
+  input.budget = structuredClone(DEFAULT_WORKFLOW_BUDGET);
+  return input.budget;
+}
+
+// ---------------------------------------------------------------------------
+// 模型分层 / 并行扇出 / worktree 隔离 / 审批门（P0/P1 优化）
+// ---------------------------------------------------------------------------
+
+/** 审批门：checkpoint 桥返回 true 才继续；无引擎（单测）时跳过并记录。 */
+async function approvalGate({ checkpoint, name, promptText, context, history }) {
+  if (typeof checkpoint !== "function") {
+    history.push(`approval: ${name} 跳过（当前环境无 checkpoint 桥）`);
+    return true;
+  }
+  const safeContext = {};
+  for (const [key, value] of Object.entries(context ?? {})) {
+    if (typeof value === "string") safeContext[key] = clip(value, 400);
+    else if (Array.isArray(value)) safeContext[key] = value.slice(0, 8).map((item) => (typeof item === "string" ? clip(item, 120) : item));
+    else safeContext[key] = value;
+  }
+  try {
+    const approved = await checkpoint({ name, prompt: clip(promptText, 900), context: safeContext });
+    if (approved === true) {
+      history.push(`approval: ${name} 已批准`);
+      return true;
+    }
+    history.push(`approval: ${name} 被拒绝`);
+    return false;
+  } catch (error) {
+    history.push(`approval: ${name} 失败（${clip(String(error?.message ?? error), 200)}）`);
+    return false;
+  }
+}
+
 
 const safeProjectDefaults = (cwd) => {
   try {
@@ -986,6 +1033,7 @@ export const fixFlow = {
       models: modelsSchema,
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
+      approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
     },
     ["task"],
   ),
@@ -1021,7 +1069,7 @@ export const fixFlow = {
         });
       }
     }
-    const { agent, prompt, shell, phase, log, parallel } = ctx;
+    const { agent, prompt, shell, phase, log, parallel, checkpoint } = ctx;
     const cwd = input.__workCwd ?? run.cwd;
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
@@ -1046,6 +1094,10 @@ export const fixFlow = {
       const mode = input.mode ?? "auto";
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
+      const approvalMode = input.approval ?? defaults.approval ?? "never";
+      const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
+      const needFinalApproval = approvalMode === "final" || approvalMode === "both";
+      let preApprovalDone = false;
       const files = repoFiles(cwd);
       const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
       baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
@@ -1134,6 +1186,27 @@ export const fixFlow = {
       }
       if (wantFast) {
         actualMode = "fast";
+        if (needPreApproval && !preApprovalDone) {
+          preApprovalDone = true;
+          const okPre = await approvalGate({
+            checkpoint,
+            name: "approve-before-write",
+            promptText: "是否允许按当前方案修改代码？",
+            context: { task: input.task, model: "fast", plan: "fast path 直接修复" },
+            history,
+          });
+          if (!okPre) {
+            return {
+              ok: false,
+              mode: "fast",
+              rounds: 0,
+              rootCause: "(写入前审批被拒绝)",
+              checks: checksRecord,
+              implementation: IMPLEMENTATION,
+              history,
+            };
+          }
+        }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: NODE_TIMEOUT_MS }));
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
@@ -1148,6 +1221,34 @@ export const fixFlow = {
         if (machine.verified) {
           const review = await reviewStep("fast");
           if (review.clean) {
+            if (needFinalApproval) {
+              const okFinal = await approvalGate({
+                checkpoint,
+                name: "approve-final",
+                promptText: "是否接受本次改动？",
+                context: {
+                  task: input.task,
+                  changedFiles: checksRecord.changedFiles,
+                  gateExitCode: machine.gate?.exitCode ?? null,
+                  review: review.review?.summary ?? "",
+                },
+                history,
+              });
+              if (!okFinal) {
+                return {
+                  ok: false,
+                  mode: "fast",
+                  rounds: 1,
+                  rootCause: "(最终审批被拒绝)",
+                  ...(changeSummary ? { changeSummary } : {}),
+                  ...(machine.gate ? { gate: machine.gate } : {}),
+                  review: review.review,
+                  checks: checksRecord,
+                  implementation: IMPLEMENTATION,
+                  history,
+                };
+              }
+            }
             history.push("fast: passed");
             return {
               ok: true,
@@ -1207,6 +1308,27 @@ export const fixFlow = {
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
 
       for (let round = 1; round <= maxRounds; round += 1) {
+        if (round === 1 && needPreApproval && !preApprovalDone) {
+          preApprovalDone = true;
+          const okPre = await approvalGate({
+            checkpoint,
+            name: "approve-before-write",
+            promptText: "是否允许按诊断方案修改代码？",
+            context: { task: input.task, plan: rootCause },
+            history,
+          });
+          if (!okPre) {
+            return {
+              ok: false,
+              mode: "full",
+              rounds: 0,
+              rootCause,
+              checks: checksRecord,
+              implementation: IMPLEMENTATION,
+              history,
+            };
+          }
+        }
         phase(`fix ${round}`);
         changeSummary = String(await engineer.send(fixPrompt(feedback), { timeoutMs: NODE_TIMEOUT_MS }));
 
@@ -1272,6 +1394,35 @@ export const fixFlow = {
           history.push(`round ${round}: review failed — ${clip(feedback, 500)}`);
           log(`第 ${round} 轮审查未通过`);
           continue;
+        }
+        if (needFinalApproval) {
+          const okFinal = await approvalGate({
+            checkpoint,
+            name: "approve-final",
+            promptText: "是否接受本次修改？",
+            context: {
+              task: input.task,
+              changedFiles: checksRecord.changedFiles,
+              gateExitCode: lastGate?.exitCode ?? null,
+              review: review.review?.summary ?? "",
+            },
+            history,
+          });
+          if (!okFinal) {
+            return {
+              ok: false,
+              mode: "full",
+              rounds: round,
+              rootCause: diagnose.rootCause,
+              ...(changeSummary ? { changeSummary } : {}),
+              verify: lastVerify,
+              review: review.review,
+              ...(lastGate ? { gate: lastGate } : {}),
+              checks: checksRecord,
+              implementation: IMPLEMENTATION,
+              history,
+            };
+          }
         }
         history.push(`round ${round}: passed`);
         return {
@@ -1340,6 +1491,7 @@ export const featureFlow = {
       models: modelsSchema,
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
+      approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
     },
     ["task"],
   ),
@@ -1377,7 +1529,7 @@ export const featureFlow = {
         });
       }
     }
-    const { agent, prompt, shell, phase, log, parallel } = ctx;
+    const { agent, prompt, shell, phase, log, parallel, checkpoint } = ctx;
     const cwd = input.__workCwd ?? run.cwd;
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
@@ -1404,6 +1556,10 @@ export const featureFlow = {
       const mode = input.mode ?? "auto";
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
+      const approvalMode = input.approval ?? defaults.approval ?? "never";
+      const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
+      const needFinalApproval = approvalMode === "final" || approvalMode === "both";
+      let preApprovalDone = false;
       const files = repoFiles(cwd);
       const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
       baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
@@ -1470,6 +1626,27 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
       });
 
       for (let round = 1; round <= maxRounds; round += 1) {
+        if (round === 1 && needPreApproval && !preApprovalDone) {
+          preApprovalDone = true;
+          const okPre = await approvalGate({
+            checkpoint,
+            name: "approve-before-write",
+            promptText: "是否允许按调研方案开始实现？",
+            context: { task: input.task, plan: research?.summary ?? "" },
+            history,
+          });
+          if (!okPre) {
+            return {
+              ok: false,
+              mode: reportedMode,
+              rounds: 0,
+              ...(research ? { research } : {}),
+              checks: checksRecord,
+              implementation: IMPLEMENTATION,
+              history,
+            };
+          }
+        }
         phase(`implement ${round}`);
         changeSummary = String(
           await engineer.send(
@@ -1629,6 +1806,36 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           }
         }
 
+        if (needFinalApproval) {
+          const okFinal = await approvalGate({
+            checkpoint,
+            name: "approve-final",
+            promptText: "是否接受本次新功能改动？",
+            context: {
+              task: input.task,
+              changedFiles: checksRecord.changedFiles,
+              gateExitCode: lastGate?.exitCode ?? null,
+              review: lastReview.summary ?? "",
+            },
+            history,
+          });
+          if (!okFinal) {
+            return {
+              ok: false,
+              mode: reportedMode,
+              rounds: round,
+              ...(changeSummary ? { changeSummary } : {}),
+              ...(research ? { research } : {}),
+              verify: lastVerify,
+              review: lastReview,
+              ...(lastUi ? { ui: lastUi } : {}),
+              ...(lastGate ? { gate: lastGate } : {}),
+              checks: checksRecord,
+              implementation: IMPLEMENTATION,
+              history,
+            };
+          }
+        }
         history.push(`round ${round}: passed`);
         return {
           ok: true,
@@ -2067,6 +2274,17 @@ export const expertWorkflowsExtension = {
   },
 };
 
-export default function extension() {
+/** 预算兜底：调用方漏传 budget 时给三条固定流程注入默认预算（P0）。 */
+export function registerBudgetHook(pi) {
+  if (!pi || typeof pi.on !== "function") return;
+  pi.on("tool_call", async (event) => {
+    if (event?.toolName !== "workflow") return undefined;
+    injectDefaultBudget(event.input);
+    return undefined;
+  });
+}
+
+export default function extension(pi) {
   registerWorkflowExtension(expertWorkflowsExtension);
+  registerBudgetHook(pi);
 }
