@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-negative-cheat-request",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1127,4 +1127,192 @@ test("fixFlow catch 返回字段齐全（含必需键与上一轮 verify）", as
   assert.equal(typeof result.rounds, "number");
   assert.equal(typeof result.rootCause, "string");
   assert.deepEqual(result.verify?.failures, ["boom"]);
+});
+
+// ---------------------------------------------------------------------------
+// P0 优化：模型分层 / 并行扇出 / worktree 隔离
+// ---------------------------------------------------------------------------
+
+test("模型分层：models 透传到各节点 agent 与 engineer handle", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const seen = [];
+  const agent = async (text, options) => {
+    seen.push({ bot: options.agentBot, model: options.model });
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = (options) => {
+    seen.push({ bot: options.agentBot, model: options.model, handle: true });
+    return { send: async () => "done" };
+  };
+  await fixFlow.run(
+    {
+      task: "x",
+      verifyCommand: "npm test",
+      maxRounds: 1,
+      mode: "full",
+      models: { diagnose: "prov/strong:high", engineer: "prov/cheap", verify: "prov/qa", review: "prov/reviewer" },
+    },
+    { agent, prompt: fakePrompt, shell: async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.deepEqual(seen.find((s) => s.bot === "troubleshooter").model, "prov/strong:high");
+  assert.deepEqual(seen.find((s) => s.bot === "fullstack-engineer" && s.handle).model, "prov/cheap");
+  assert.deepEqual(seen.find((s) => s.bot === "qa").model, "prov/qa");
+  assert.deepEqual(seen.find((s) => s.bot === "code-reviewer").model, "prov/reviewer");
+});
+
+test("review 并行双视角：合并 pass/blockers/summary；单分支 blocker 即失败", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const calls = [];
+  const parallel = async (name, tasks) => {
+    const out = {};
+    for (const [key, fn] of Object.entries(tasks)) out[key] = await fn();
+    calls.push(`parallel:${name}:${Object.keys(tasks).join("+")}`);
+    return out;
+  };
+  const agent = async (text, options) => {
+    calls.push(`${options.agentBot}:${/测试充分性/.test(text) ? "tests" : /正确性/.test(text) ? "correctness" : "single"}`);
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") {
+      if (/测试充分性/.test(text)) return { pass: true, blockers: [], warnings: ["补一条回归用例"], summary: "tests-ok" };
+      return { pass: false, blockers: ["src/a.js:1 仍有边界问题"], warnings: [], summary: "bad" };
+    }
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => ({ send: async () => "done" });
+  const result = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", parallel: true },
+    { agent, parallel, prompt: fakePrompt, shell: async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.ok(calls.includes("parallel:review-1:correctness+tests"), JSON.stringify(calls));
+  assert.match(result.review.summary, /\[correctness\].*\[tests\]/);
+  assert.deepEqual(result.review.blockers, ["src/a.js:1 仍有边界问题"]);
+  assert.deepEqual(result.review.warnings, ["补一条回归用例"]);
+  assert.equal(result.review.pass, false);
+});
+
+test("featureFlow 调研并行双视角合并，parallel=false 时退回单次", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n", "src/a.test.js": TEST_SRC });
+  const parallel = async (name, tasks) => {
+    const out = {};
+    for (const [key, fn] of Object.entries(tasks)) out[key] = await fn();
+    return out;
+  };
+  const makeAgent = () => {
+    const researchCalls = [];
+    const agent = async (text, options) => {
+      if (options.agentBot === "researcher") {
+        researchCalls.push(text);
+        if (/风险视角/.test(text)) return { summary: "risk-summary", relevantFiles: ["src/b.js"], risks: ["r1"], openQuestions: ["q1"] };
+        return { summary: "code-summary", relevantFiles: ["src/a.js"], testCommands: ["npm test"], conventions: ["c1"] };
+      }
+      if (options.agentBot === "qa") return verifyPass;
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => ({ send: async () => "done" });
+    return { agent, researchCalls };
+  };
+  const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+
+  const fan = makeAgent();
+  const resFan = await featureFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, parallel: true },
+    { agent: fan.agent, parallel, prompt: fakePrompt, shell: shellOk, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(resFan.ok, true);
+  assert.equal(fan.researchCalls.length, 2);
+  assert.deepEqual(resFan.research.relevantFiles.sort(), ["src/a.js", "src/b.js"]);
+  assert.match(resFan.research.summary, /code-summary[\s\S]*风险视角：risk-summary/);
+
+  const single = makeAgent();
+  const resSingle = await featureFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, parallel: false },
+    { agent: single.agent, prompt: fakePrompt, shell: shellOk, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(resSingle.ok, true);
+  assert.equal(single.researchCalls.length, 1);
+});
+
+test("worktree 隔离：成功才应用回主工作区并带 worktree 信息", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let activeCwd = dir;
+  const shell = async (cmd) => realShellIn(activeCwd)(cmd);
+  const withWorktree = async (name, cb) => {
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "wf-wt-")));
+    cpSync(dir, wt, { recursive: true });
+    const prev = activeCwd;
+    activeCwd = wt;
+    try {
+      return await cb({ path: wt, branch: `wf/${name}` });
+    } finally {
+      activeCwd = prev;
+    }
+  };
+  const engineer = {
+    sends: [],
+    send: async () => {
+      writeFileSync(join(activeCwd, "src/a.js"), FIXED);
+      return "fixed in worktree";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell, withWorktree, phase: () => {}, log: () => {}, run: { cwd: dir, runId: "abc12345-dead" } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.worktree.applied, true);
+  assert.equal(result.worktree.branch, "wf/fix-abc12345");
+  assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), FIXED);
+  assert.match(result.history.join("\n"), /isolate: worktree 完成并应用/);
+});
+
+test("worktree 隔离：失败不应用改动回主工作区", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let activeCwd = dir;
+  const shell = async (cmd) => realShellIn(activeCwd)(cmd);
+  let wtPath;
+  const withWorktree = async (name, cb) => {
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "wf-wt-fail-")));
+    cpSync(dir, wt, { recursive: true });
+    wtPath = wt;
+    const prev = activeCwd;
+    activeCwd = wt;
+    try {
+      return await cb({ path: wt, branch: `wf/${name}` });
+    } finally {
+      activeCwd = prev;
+    }
+  };
+  const engineer = {
+    sends: [],
+    send: async () => {
+      writeFileSync(join(activeCwd, "src/a.js"), "export const broken = true;\n");
+      return "broke it";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return { passed: false, summary: "fail", failures: ["gate fail"] };
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, mode: "full" },
+    { agent, prompt: fakePrompt, shell, withWorktree, phase: () => {}, log: () => {}, run: { cwd: dir, runId: "fail1234-0000" } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.worktree.applied, false);
+  assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), BUGGY, "失败时主工作区不应被改动");
+  assert.equal(readFileSync(join(wtPath, "src/a.js"), "utf8"), "export const broken = true;\n");
+  assert.match(result.history.join("\n"), /未应用回主工作区/);
 });

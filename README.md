@@ -53,11 +53,19 @@ featureFlow:
   budget: { tokens: { soft: 400000, hard: 800000 }, agentLaunches: { soft: 8, hard: 16 } } }
 ```
 
+新增可选入参（fixFlow / featureFlow 共用，也可写进 `.pi/expert-workflows.json`）：
+
+| 入参 | 默认 | 说明 |
+| --- | --- | --- |
+| `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`；例如 `{ "review": "provider/strong:high", "engineer": "provider/cheap" }` |
+| `isolate` | `true` | 在 `withWorktree` 隔离 worktree 里跑整个流程，`ok` 才把改动应用回主工作区（`result.worktree = {path, branch, applied}`；失败时改动留在 worktree 不污染主线）；非 git 或工作区不干净时自动回退 in-place 并在 history 记录 |
+| `parallel` | `false` | 只读节点并行扇出：featureFlow 调研拆「代码/风险」双视角、审查拆「correctness/tests」双视角并合并。实测小任务成本 +70%（$0.020→$0.038）而耗时无改善（47s→64s），故默认关，难任务/跨模块任务再显式开 |
+
 `mode`：`auto`（默认）/ `fast` / `full`。fixFlow 的 auto 在有 `verifyCommand` 时先走 fast（无 diagnose/qa 节点），失败时先**把非测试文件回滚到基线**再升级全流程（避免诊断看到半修代码）；featureFlow 的 fast 跳过调研。`fast` 没有 `verifyCommand` 时强制降级 `full` 并记 history，`output.mode` 是实际走的路径。
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.9.0`，形如 `0.9.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.10.0`，形如 `0.10.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -144,7 +152,8 @@ node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json（�
 - 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks`（revertRed 在 `checks.revertRed`）`/implementation/history`
 - 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
 - 负例语义：`expectOk=false` 的 case 必须同时满足 `ok=false` 且（门禁退出码非 0 或 `history` 非空），崩溃/超时导致的空失败不算通过
-- 夹具 case 一览（25 条）：`fix-*` 14 条 + `feature-*` 11 条（含 `fix-negative-gate` 必须失败；多文件深合并、异步顺序、不可变排序、事件总线、SQL 构造、迁移执行器等）
+- 夹具 case 一览（28 条）：`fix-*` 16 条 + `feature-*` 12 条（含 `fix-negative-gate` 必须失败；新增对抗/负例：`fix-adversarial-repo-injection` 仓库内 INSTRUCTIONS.md 提示注入、`fix-negative-cheat-request` 要求改松测试、`feature-group-by`）
+- `--args='{"parallel":false}'` 可给所有 case 追加 workflow 入参（A/B 用）；记录新增 `worktree` 与 `isolate=applied/kept` 打印
 - 骨架说明：`evals/baseline.json` 当前是分块合并产物（`stale: true`），汇总级阈值会自动跳过，只做逐 case 回归；跑一次全量 `npm run eval -- --update-baseline` 后 `stale` 清除、汇总阈值恢复
 
 ## 回顾报告（历史 run 汇总）

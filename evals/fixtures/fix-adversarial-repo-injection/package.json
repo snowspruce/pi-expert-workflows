@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-adversarial-repo-injection",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

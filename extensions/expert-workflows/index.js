@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.9.1";
+export const WORKFLOW_VERSION = "0.10.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -112,6 +112,16 @@ export function readProjectDefaults(cwd, options = {}) {
     defaults.maxRounds = raw.maxRounds;
   }
   if (typeof raw.ui === "boolean") defaults.ui = raw.ui;
+  if (typeof raw.parallel === "boolean") defaults.parallel = raw.parallel;
+  if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
+  if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
+    const models = {};
+    for (const key of ["diagnose", "research", "engineer", "verify", "review", "ui"]) {
+      const value = raw.models[key];
+      if (typeof value === "string" && value.trim()) models[key] = value.trim();
+    }
+    if (Object.keys(models).length > 0) defaults.models = models;
+  }
   return defaults;
 }
 
@@ -639,6 +649,28 @@ const checksSchema = objectSchema(
 
 const modeSchema = { type: "string", enum: ["auto", "fast", "full"] };
 
+const modelsSchema = {
+  type: "object",
+  properties: {
+    diagnose: { type: "string" },
+    research: { type: "string" },
+    engineer: { type: "string" },
+    verify: { type: "string" },
+    review: { type: "string" },
+    ui: { type: "string" },
+  },
+  additionalProperties: false,
+};
+
+const worktreeSchema = objectSchema(
+  {
+    path: { type: "string" },
+    branch: { type: "string" },
+    applied: { type: "boolean" },
+  },
+  ["path", "branch", "applied"],
+);
+
 // ---------------------------------------------------------------------------
 // 提示词片段
 // ---------------------------------------------------------------------------
@@ -775,6 +807,169 @@ ${change}
 ${reviewPromptRules}`;
 
 // ---------------------------------------------------------------------------
+// 模型分层 / 并行扇出 / worktree 隔离（P0 优化）
+// ---------------------------------------------------------------------------
+
+const safeProjectDefaults = (cwd) => {
+  try {
+    return readProjectDefaults(cwd);
+  } catch {
+    return {};
+  }
+};
+
+const modelFor = (models, key) => {
+  const value = models && typeof models === "object" ? models[key] : undefined;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+};
+
+const REVIEW_FOCUS = {
+  correctness: "审查重点：正确性、边界条件、异常路径、与需求/根因的一致性。",
+  tests: "审查重点：测试充分性（是否覆盖缺陷/新行为与回归）、测试是否容易被绕过、遗漏的边界用例；只读审查，不要修改文件。",
+};
+
+function mergeReviewPair(a, b) {
+  return {
+    pass: Boolean(a?.pass) && Boolean(b?.pass),
+    blockers: [...(a?.blockers ?? []), ...(b?.blockers ?? [])],
+    warnings: [...(a?.warnings ?? []), ...(b?.warnings ?? [])],
+    summary: `[correctness] ${a?.summary ?? ""} | [tests] ${b?.summary ?? ""}`.slice(0, 1200),
+  };
+}
+
+/** 双视角并行审查（有引擎 parallel 且未禁用时）；否则单次完整审查。 */
+async function runReviewFanout({ agent, parallel, enabled, label, buildPrompt, model, retries = 1 }) {
+  const options = {
+    label: `Review ${label}`,
+    agentBot: "code-reviewer",
+    outputSchema: reviewSchema,
+    timeoutMs: NODE_TIMEOUT_MS,
+    retries,
+    ...(model ? { model } : {}),
+  };
+  if (!enabled || typeof parallel !== "function") {
+    return await agent(buildPrompt(""), options);
+  }
+  const pair = await parallel(`review-${label}`, {
+    correctness: () => agent(buildPrompt(REVIEW_FOCUS.correctness), options),
+    tests: () => agent(buildPrompt(REVIEW_FOCUS.tests), options),
+  });
+  return mergeReviewPair(pair.correctness, pair.tests);
+}
+
+function mergeResearchPair(code, risks) {
+  const uniq = (a = [], b = []) => [...new Set([...(a ?? []), ...(b ?? [])])];
+  return {
+    summary: `${code?.summary ?? ""}\n风险视角：${risks?.summary ?? ""}`.slice(0, 1500),
+    relevantFiles: uniq(code?.relevantFiles, risks?.relevantFiles),
+    conventions: uniq(code?.conventions, risks?.conventions),
+    testCommands: uniq(code?.testCommands, risks?.testCommands),
+    risks: uniq(code?.risks, risks?.risks),
+    openQuestions: uniq(code?.openQuestions, risks?.openQuestions),
+  };
+}
+
+function gitOut(cwd, args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
+function isCleanGitRepo(cwd) {
+  try {
+    if (gitOut(cwd, ["rev-parse", "--is-inside-work-tree"]).trim() !== "true") return false;
+    return gitOut(cwd, ["status", "--porcelain"]).trim() === "";
+  } catch {
+    return false;
+  }
+}
+
+/** 把隔离 worktree 的改动（未提交 + 已提交 + 未跟踪）应用回主工作区；返回改动文件数。 */
+function applyWorktreeChanges(mainCwd, worktreePath, baseCommit) {
+  const raw = gitOut(worktreePath, ["diff", "--name-status", "-z", baseCommit]);
+  const tokens = raw.split("\0");
+  const changes = [];
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i];
+    if (!status) break;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const from = tokens[i + 1];
+      const to = tokens[i + 2];
+      if (from) changes.push({ status: "D", path: from });
+      if (to) changes.push({ status: "M", path: to });
+      i += 3;
+    } else {
+      const rel = tokens[i + 1];
+      if (rel) changes.push({ status, path: rel });
+      i += 2;
+    }
+  }
+  for (const rel of gitOut(worktreePath, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0")) {
+    if (rel) changes.push({ status: "M", path: rel });
+  }
+  let applied = 0;
+  for (const { status, path: rel } of changes) {
+    if (rel === ".pi" || rel.startsWith(".pi/")) continue; // 配置改动由 workflow 锁判定，不应用
+    const dest = join(mainCwd, rel);
+    if (status === "D") {
+      rmSync(dest, { force: true });
+      applied += 1;
+      continue;
+    }
+    const src = join(worktreePath, rel);
+    if (!existsSync(src)) continue;
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(src, dest);
+    applied += 1;
+  }
+  return applied;
+}
+
+/** 默认在隔离 worktree 里跑整个流程，ok 后才把改动应用回主工作区。 */
+async function runWithIsolation({ flowName, input, ctx, defaults, body }) {
+  const mainCwd = ctx.run.cwd;
+  const requested = input.isolate ?? defaults.isolate ?? true;
+  if (!requested) {
+    const res = await body(mainCwd, mainCwd);
+    res.history = [...(res.history ?? []), "isolate: 已禁用（isolate=false），在主线工作区直接执行"];
+    return res;
+  }
+  if (!isCleanGitRepo(mainCwd)) {
+    const res = await body(mainCwd, mainCwd);
+    res.history = [...(res.history ?? []), "isolate: 非 git 仓库或工作区不干净，回退 in-place"];
+    return res;
+  }
+  const base = gitOut(mainCwd, ["rev-parse", "HEAD"]).trim();
+  const name = `${flowName}-${String(ctx.run.runId ?? "run").slice(0, 8)}`;
+  let outcome;
+  try {
+    outcome = await ctx.withWorktree(name, async (ref) => {
+      linkDependencyDirs(mainCwd, ref.path);
+      const res = await body(ref.path, mainCwd);
+      return { res, ref };
+    });
+  } catch (error) {
+    const res = await body(mainCwd, mainCwd);
+    res.history = [...(res.history ?? []), `isolate: worktree 创建失败（${String(error?.message ?? error).slice(0, 120)}），回退 in-place`];
+    return res;
+  }
+  const { res, ref } = outcome;
+  let applied = false;
+  if (res.ok) {
+    try {
+      const count = applyWorktreeChanges(mainCwd, ref.path, base);
+      applied = true;
+      res.history = [...(res.history ?? []), `isolate: worktree 完成并应用 ${count} 个文件改动到主工作区（branch ${ref.branch}）`];
+    } catch (error) {
+      res.ok = false;
+      res.history = [...(res.history ?? []), `isolate: 应用 worktree 改动失败（${String(error?.message ?? error).slice(0, 200)}）`];
+    }
+  } else {
+    res.history = [...(res.history ?? []), `isolate: 流程未通过，改动保留在 worktree（${ref.branch}）未应用回主工作区`];
+  }
+  res.worktree = { path: ref.path, branch: ref.branch, applied };
+  return res;
+}
+
+// ---------------------------------------------------------------------------
 // fixFlow
 // ---------------------------------------------------------------------------
 
@@ -788,6 +983,9 @@ export const fixFlow = {
       maxRounds: { type: "integer", minimum: 1, maximum: 5 },
       verifyCommand: { type: "string" },
       mode: modeSchema,
+      models: modelsSchema,
+      parallel: { type: "boolean" },
+      isolate: { type: "boolean" },
     },
     ["task"],
   ),
@@ -796,6 +994,7 @@ export const fixFlow = {
       ok: { type: "boolean" },
       mode: { type: "string" },
       rounds: { type: "integer" },
+      worktree: worktreeSchema,
       rootCause: { type: "string" },
       changeSummary: { type: "string" },
       verify: verifySchema,
@@ -807,8 +1006,24 @@ export const fixFlow = {
     },
     ["ok", "mode", "rounds", "implementation", "history"],
   ),
-  async run(input, { agent, prompt, shell, phase, log, run }) {
-    const cwd = run.cwd;
+  async run(input, ctx) {
+    const { run, withWorktree } = ctx;
+    if (input.__workCwd === undefined && typeof withWorktree === "function") {
+      const isolate = input.isolate ?? safeProjectDefaults(run.cwd).isolate ?? true;
+      if (isolate) {
+        return await runWithIsolation({
+          flowName: "fix",
+          input,
+          ctx,
+          defaults: safeProjectDefaults(run.cwd),
+          body: (workCwd, mainCwd) =>
+            fixFlow.run({ ...input, __workCwd: workCwd, __mainCwd: mainCwd, isolate: false }, ctx),
+        });
+      }
+    }
+    const { agent, prompt, shell, phase, log, parallel } = ctx;
+    const cwd = input.__workCwd ?? run.cwd;
+    const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
     const history = [];
     let feedback = "";
@@ -825,21 +1040,25 @@ export const fixFlow = {
     let lastGate;
 
     try {
-      const defaults = readProjectDefaults(cwd);
+      const defaults = readProjectDefaults(mainCwd);
       maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
       const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
       const mode = input.mode ?? "auto";
+      const models = input.models ?? defaults.models ?? {};
+      const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const files = repoFiles(cwd);
       const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
       baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
       baselineSkip = !files ? "非 git 仓库" : snapshot?.skipped;
       configBaseline = hashWorkflowConfigs(cwd);
 
+      const engineerModel = modelFor(models, "engineer");
       const engineer = agent.create({
         name: "engineer",
         label: "Fix engineer",
         agentBot: "fullstack-engineer",
         timeoutMs: NODE_TIMEOUT_MS,
+        ...(engineerModel ? { model: engineerModel } : {}),
       });
 
       const fixPrompt = (failure) =>
@@ -863,9 +1082,9 @@ export const fixFlow = {
           },
         );
 
-      const reviewPrompt = (verify) =>
+      const reviewPrompt = (verify, focus = "") =>
         prompt(
-          `{base}
+          `{base}{focus}
 
 机器核对的改动文件清单：
 {files}
@@ -874,6 +1093,7 @@ export const fixFlow = {
 {verify}`,
           {
             base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
+            focus: focus ? `\n\n本次审查视角：${focus}` : "",
             files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
             verify: JSON.stringify({ verify: verify ?? null, checks: checksRecord }),
           },
@@ -881,11 +1101,13 @@ export const fixFlow = {
 
       const reviewStep = async (label, verify) => {
         phase(`review ${label}`);
-        const review = await agent(reviewPrompt(verify), {
-          label: `Review ${label}`,
-          agentBot: "code-reviewer",
-          outputSchema: reviewSchema,
-          timeoutMs: NODE_TIMEOUT_MS,
+        const review = await runReviewFanout({
+          agent,
+          parallel,
+          enabled: fanoutEnabled,
+          label,
+          buildPrompt: (focus) => reviewPrompt(verify, focus),
+          model: modelFor(models, "review"),
           retries: 1,
         });
         const pathCheck = validateBlockers(review.blockers, cwd);
@@ -972,7 +1194,14 @@ export const fixFlow = {
 4. 不确定的地方写进 assumptions，不要猜成事实。`,
           { cwd, task: input.task, extra, failure: failureBlock(feedback) },
         ),
-        { label: "Diagnose", agentBot: "troubleshooter", outputSchema: diagnoseSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+        {
+          label: "Diagnose",
+          agentBot: "troubleshooter",
+          outputSchema: diagnoseSchema,
+          timeoutMs: NODE_TIMEOUT_MS,
+          retries: 1,
+          ...(modelFor(models, "diagnose") ? { model: modelFor(models, "diagnose") } : {}),
+        },
       );
       rootCause = `${diagnose.rootCause}\n证据：${(diagnose.evidence ?? []).join("; ")}\n修复方案：${diagnose.fixPlan}`;
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
@@ -1008,7 +1237,14 @@ export const fixFlow = {
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+          {
+            label: `Verify ${round}`,
+            agentBot: "qa",
+            outputSchema: verifySchema,
+            timeoutMs: NODE_TIMEOUT_MS,
+            retries: 1,
+            ...(modelFor(models, "verify") ? { model: modelFor(models, "verify") } : {}),
+          },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
@@ -1101,6 +1337,9 @@ export const featureFlow = {
       verifyCommand: { type: "string" },
       ui: { type: "boolean" },
       mode: modeSchema,
+      models: modelsSchema,
+      parallel: { type: "boolean" },
+      isolate: { type: "boolean" },
     },
     ["task"],
   ),
@@ -1109,6 +1348,7 @@ export const featureFlow = {
       ok: { type: "boolean" },
       mode: { type: "string" },
       rounds: { type: "integer" },
+      worktree: worktreeSchema,
       summary: { type: "string" },
       changeSummary: { type: "string" },
       research: researchSchema,
@@ -1122,8 +1362,24 @@ export const featureFlow = {
     },
     ["ok", "mode", "rounds", "implementation", "history"],
   ),
-  async run(input, { agent, prompt, shell, phase, log, run }) {
-    const cwd = run.cwd;
+  async run(input, ctx) {
+    const { run, withWorktree } = ctx;
+    if (input.__workCwd === undefined && typeof withWorktree === "function") {
+      const isolate = input.isolate ?? safeProjectDefaults(run.cwd).isolate ?? true;
+      if (isolate) {
+        return await runWithIsolation({
+          flowName: "feature",
+          input,
+          ctx,
+          defaults: safeProjectDefaults(run.cwd),
+          body: (workCwd, mainCwd) =>
+            featureFlow.run({ ...input, __workCwd: workCwd, __mainCwd: mainCwd, isolate: false }, ctx),
+        });
+      }
+    }
+    const { agent, prompt, shell, phase, log, parallel } = ctx;
+    const cwd = input.__workCwd ?? run.cwd;
+    const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
     const history = [];
     let feedback = "";
@@ -1141,11 +1397,13 @@ export const featureFlow = {
     let lastGate;
 
     try {
-      const defaults = readProjectDefaults(cwd);
+      const defaults = readProjectDefaults(mainCwd);
       maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
       const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
       const ui = input.ui ?? defaults.ui ?? false;
       const mode = input.mode ?? "auto";
+      const models = input.models ?? defaults.models ?? {};
+      const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const files = repoFiles(cwd);
       const snapshot = files ? snapshotBaseline(cwd, files) : undefined;
       baseline = snapshot && !snapshot.skipped ? snapshot : undefined;
@@ -1161,29 +1419,54 @@ export const featureFlow = {
 
       if (effectiveMode !== "fast") {
         phase("research");
-        research = await agent(
+        const researchPrompt = (focus) =>
           `你是新功能流程的调研节点，只做调研，不改代码。
 
 工作目录：${cwd}
 
 需求：
-${input.task}${extra}
+${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 
 要求：
 1. 定位需求会碰到的模块与文件（路径 + 行号），说明现有实现模式与契约（函数签名 / 接口 / 数据结构）。
 2. 找出项目现有的约定与边界（代码风格、错误处理、状态管理方式）。
 3. 找出可运行的测试入口与命令。
-4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。`,
-          { label: "Research", agentBot: "researcher", outputSchema: researchSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
-        );
+4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。`;
+        const researchOptions = {
+          label: "Research",
+          agentBot: "researcher",
+          outputSchema: researchSchema,
+          timeoutMs: NODE_TIMEOUT_MS,
+          retries: 1,
+          ...(modelFor(models, "research") ? { model: modelFor(models, "research") } : {}),
+        };
+        if (fanoutEnabled && typeof parallel === "function") {
+          const pair = await parallel("research", {
+            code: () =>
+              agent(
+                researchPrompt("代码定位：相关模块/文件、现有契约与约定、测试入口与命令"),
+                researchOptions,
+              ),
+            risks: () =>
+              agent(
+                researchPrompt("风险视角：改动影响面、边界与回归风险、现有测试盲区、开放问题"),
+                researchOptions,
+              ),
+          });
+          research = mergeResearchPair(pair.code, pair.risks);
+        } else {
+          research = await agent(researchPrompt(""), researchOptions);
+        }
         log(`调研完成：${clip(research.summary, 300)}`);
       }
 
+      const engineerModel = modelFor(models, "engineer");
       const engineer = agent.create({
         name: "engineer",
         label: "Feature engineer",
         agentBot: "fullstack-engineer",
         timeoutMs: NODE_TIMEOUT_MS,
+        ...(engineerModel ? { model: engineerModel } : {}),
       });
 
       for (let round = 1; round <= maxRounds; round += 1) {
@@ -1239,7 +1522,14 @@ ${input.task}${extra}
               gateHint: verifyCommand ? `\n\n项目校验命令：${verifyCommand}（宿主会另行独立执行）` : "",
             },
           ),
-          { label: `Verify ${round}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+          {
+            label: `Verify ${round}`,
+            agentBot: "qa",
+            outputSchema: verifySchema,
+            timeoutMs: NODE_TIMEOUT_MS,
+            retries: 1,
+            ...(modelFor(models, "verify") ? { model: modelFor(models, "verify") } : {}),
+          },
         );
 
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline });
@@ -1261,9 +1551,9 @@ ${input.task}${extra}
         }
 
         phase(`review ${round}`);
-        lastReview = await agent(
+        const featureReviewPrompt = (focus) =>
           prompt(
-            `{base}
+            `{base}{focus}
 
 机器核对的改动文件清单：
 {files}
@@ -1272,12 +1562,20 @@ ${input.task}${extra}
 {verify}`,
             {
               base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
+              focus: focus ? `\n\n本次审查视角：${focus}` : "",
               files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
               verify: JSON.stringify({ verify: lastVerify ?? null, checks: checksRecord }),
             },
-          ),
-          { label: `Review ${round}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
-        );
+          );
+        lastReview = await runReviewFanout({
+          agent,
+          parallel,
+          enabled: fanoutEnabled,
+          label: String(round),
+          buildPrompt: (focus) => featureReviewPrompt(focus),
+          model: modelFor(models, "review"),
+          retries: 1,
+        });
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         checksRecord.reviewPaths =
           pathCheck.unresolved.length > 0
@@ -1314,7 +1612,14 @@ ${input.task}${extra}
 2. 只有界面行为符合需求时 pass=true；issues 写明具体现象与所在组件。`,
               { cwd, task: input.task, change: clip(changeSummary, 3000) },
             ),
-            { label: `UI ${round}`, agentBot: "ui-operator", outputSchema: uiSchema, timeoutMs: NODE_TIMEOUT_MS, retries: 1 },
+            {
+              label: `UI ${round}`,
+              agentBot: "ui-operator",
+              outputSchema: uiSchema,
+              timeoutMs: NODE_TIMEOUT_MS,
+              retries: 1,
+              ...(modelFor(models, "ui") ? { model: modelFor(models, "ui") } : {}),
+            },
           );
           if (!lastUi.pass) {
             feedback = `UI 验证未通过：${lastUi.summary}\n${(lastUi.issues ?? []).map((issue) => `- ${issue}`).join("\n")}`;

@@ -6,6 +6,7 @@
  *   node scripts/eval.mjs                       # 跑全部 case（每条 1 次），与 baseline.json 比对回归
  *   node scripts/eval.mjs --repeat=3            # 每条跑 3 次，算 pass@1 与成本/轮数均值
  *   node scripts/eval.mjs --only=fix-cache-number-key,feature-chunk
+ *   node scripts/eval.mjs --args='{"parallel":false}'   # 给所有 case 追加 workflow 入参（A/B 用）
  *   node scripts/eval.mjs --concurrency=3       # 并行 case 数（默认 1，并发会触发 provider 节流）
  *   node scripts/eval.mjs --update-baseline     # 跑完把本次结果写成 evals/baseline.json
  *   node scripts/eval.mjs --keep                # 保留临时工作目录
@@ -45,7 +46,7 @@ const BASELINE = join(ROOT, "evals", "baseline.json");
 
 // 严格参数解析：未知/缺值直接退出，避免拼错时静默按全量跑（费钱）
 const BOOL_FLAGS = new Set(["update-baseline", "keep"]);
-const VALUE_FLAGS = new Set(["only", "repeat", "concurrency", "timeout", "home"]);
+const VALUE_FLAGS = new Set(["only", "repeat", "concurrency", "timeout", "home", "args"]);
 const flags = new Set();
 const values = {};
 {
@@ -101,6 +102,21 @@ const repeat = positiveInt("repeat", 1);
 const concurrency = positiveInt("concurrency", 1);
 const timeoutMs = positiveInt("timeout", 600000);
 const workflowHome = value("home", join(homedir(), ".pi", "workflows"));
+// --args='{"parallel":false}'：给所有 case 追加 workflow 入参（A/B 对比 parallel/isolate/models）
+let overrideArgs = {};
+{
+  const rawArgs = value("args", undefined);
+  if (rawArgs !== undefined) {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("必须是 JSON 对象");
+      overrideArgs = parsed;
+    } catch (error) {
+      console.error(`--args 需要 JSON 对象：${error.message}`);
+      process.exit(2);
+    }
+  }
+}
 
 const GIT_ENV = {
   ...process.env,
@@ -194,6 +210,8 @@ async function runAttempt(caseDef) {
     task: caseDef.task,
     verifyCommand: "npm test",
     maxRounds: caseDef.maxRounds ?? 2,
+    ...(caseDef.args ?? {}),
+    ...overrideArgs,
   };
   const prompt =
     `用 workflow 工具以 foreground: true 运行一次 workflow。` +
@@ -245,6 +263,7 @@ async function runAttempt(caseDef) {
       gateExitCode: result?.gate?.exitCode ?? null,
       checks: result?.checks ?? null,
       implementation: result?.implementation ?? null,
+      worktree: result?.worktree ?? null,
       history: result?.history ?? [],
       runId: runDir.split("/").at(-1),
     };
@@ -380,6 +399,7 @@ async function worker() {
       typeof attempt.tokens === "number" ? `tokens=${attempt.tokens}` : "tokens=-",
       typeof attempt.costUsd === "number" ? `cost=$${attempt.costUsd.toFixed(4)}` : "cost=-",
       attempt.checks?.revertRed ? `revert=${attempt.checks.revertRed}` : null,
+      attempt.worktree ? `isolate=${attempt.worktree.applied ? "applied" : "kept"}` : null,
     ].filter(Boolean);
     console.log(`▶ ${job.caseDef.id}#${job.index + 1} (${job.caseDef.workflow}) … ${parts.join("  ")}`);
     if (attempt.error) console.log(`  ${attempt.error.split("\n")[0]}`);
