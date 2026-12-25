@@ -19,6 +19,13 @@ description: 为不在 fixFlow / featureFlow / nativePipelineFlow 固定模板�
 - 常用 canonical bots（仓库 `agents/`，安装时复制到 `~/.pi/agent/agents/`）：`troubleshooter`（诊断）、`fullstack-engineer`（实现）、`qa`（验证）、`code-reviewer`（审查）、`researcher`（调研）、`ui-operator`（UI）、`native-*`（pi-eink 原生）。`schema-guardian` 不在仓库内，是用户本地 suhehui/PostgreSQL 专用 bot，其他项目/CI 不要引用。
 - 明确 **args** 与 **budget**：动态 workflow 不会自动注入默认预算（只有固定三条会），调用 `workflow` 时显式传 `budget`（`tokens/costUsd/durationMs/agentLaunches` 的 `soft/hard`）。
 
+## 能力协商（避免环境差异导致任务被削弱）
+
+- 动态脚本里 `agent()` **不传 `agentBot`** 时继承父会话的完整工具/skills（不受固定 bot 白名单裁剪），需要 skill/MCP/浏览器能力时优先用这种模式，并在 `options` 里显式传 `skills`/`tools` 选择器。
+- 传 `agentBot` 时：bot frontmatter `tools:` 是白名单，但当前会话缺少的工具会被自动剔除并在 systemPromptAppend 写明“缺少工具/skill”，不会整条失败；核心工具全缺才报错。
+- bot frontmatter 可用 `skills: a, b` 声明需要的 skill，或 `skills: inherit` 继承父会话 skills（默认仍 `["!*"]` 省 token）。
+- 启动前自检：任务若只是 tool/skill/MCP 调用、探索性调研、需要改测试/门禁配置且项目未配置 `gateProfile:"balanced"`、或 >3 个独立子目标 → 不要硬套 fixFlow/featureFlow，改走主线、`subagent` 或动态 workflow。
+
 ## 运行时约束（引擎沙箱）
 
 - 脚本是 async 函数体：支持顶层 `await` 和 `return`；**不支持 `import`/`export`**（不要写 `export const meta`）。

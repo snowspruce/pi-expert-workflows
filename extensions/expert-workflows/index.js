@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.22.0";
+export const WORKFLOW_VERSION = "0.23.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -124,8 +124,9 @@ export function readProjectDefaults(cwd, options = {}) {
   if (typeof raw.parallel === "boolean") defaults.parallel = raw.parallel;
   if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
   if (["never", "pre-fix", "final", "both"].includes(raw.approval)) defaults.approval = raw.approval;
-  if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 600000) defaults.timeoutMs = raw.timeoutMs;
+  if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 1800000) defaults.timeoutMs = raw.timeoutMs;
   if (["auto", "on", "off"].includes(raw.revertRed)) defaults.revertRed = raw.revertRed;
+  if (["strict", "balanced"].includes(raw.gateProfile)) defaults.gateProfile = raw.gateProfile;
   if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
     const models = {};
     for (const key of ["diagnose", "research", "engineer", "verify", "review", "ui"]) {
@@ -141,39 +142,53 @@ export function parseBotMarkdown(text) {
   const match = BOT_FRONTMATTER.exec(text);
   const frontmatter = match ? match[1] : "";
   const body = (match ? text.slice(match[0].length) : text).trim();
-  let tools = [];
-  let hasTools = false;
-  const lines = frontmatter.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const parsed = /^tools:\s*(.*)$/.exec(lines[i].trim());
-    if (!parsed) continue;
-    hasTools = true;
-    const inline = parsed[1].replace(/#.*$/, "").trim();
-    if (inline.startsWith("[")) {
-      // YAML flow：tools: [read, bash]
-      tools = inline
+  const parsedList = (key, lines, startIndex, inline) => {
+    const clean = inline.replace(/#.*$/, "").trim();
+    if (clean.toLowerCase() === "inherit" || clean === "*") return { items: [], inherit: true };
+    let items = [];
+    if (clean.startsWith("[")) {
+      items = clean
         .replace(/^\[|\]$/g, "")
         .split(",")
         .map((item) => item.trim().replace(/^["']|["']$/g, ""))
         .filter(Boolean);
-    } else if (inline !== "") {
-      tools = inline
+    } else if (clean !== "") {
+      items = clean
         .split(/[,\s]+/)
         .map((item) => item.trim())
         .filter(Boolean);
     } else {
-      // YAML block list：tools: 换行 + "- item" 列表（跳过空行与注释，允许行尾 # 注释）
-      tools = [];
-      for (let j = i + 1; j < lines.length; j += 1) {
+      for (let j = startIndex + 1; j < lines.length; j += 1) {
         const rawLine = lines[j];
         if (rawLine.trim() === "" || rawLine.trim().startsWith("#")) continue;
         const item = /^\s*-\s*(\S+)\s*(?:#.*)?$/.exec(rawLine);
         if (!item) break;
-        tools.push(item[1].replace(/^["']|["']$/g, ""));
+        items.push(item[1].replace(/^["']|["']$/g, ""));
       }
     }
+    return { items, inherit: false };
+  };
+  let tools = [];
+  let hasTools = false;
+  let skills = [];
+  let hasSkills = false;
+  let skillsInherit = false;
+  const lines = frontmatter.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    const toolsMatch = /^(?:tools):\s*(.*)$/.exec(line);
+    const skillsMatch = /^(?:skills):\s*(.*)$/.exec(line);
+    if (toolsMatch) {
+      hasTools = true;
+      tools = parsedList("tools", lines, i, toolsMatch[1]).items;
+    } else if (skillsMatch) {
+      hasSkills = true;
+      const parsedSkills = parsedList("skills", lines, i, skillsMatch[1]);
+      skills = parsedSkills.items;
+      skillsInherit = parsedSkills.inherit;
+    }
   }
-  return { body, tools, hasTools };
+  return { body, tools, hasTools, skills, hasSkills, skillsInherit };
 }
 
 function botSearchDirs(context = {}) {
@@ -229,24 +244,56 @@ export function prepareAgentBot(configuration, context) {
         (available.length > 0 ? `available: ${available.join(", ")}` : "available: (none)"),
     );
   }
-  const { body, tools, hasTools } = parseBotMarkdown(readFileSync(file, "utf8"));
-  const append = [body, AGENT_DECISION_POLICY].filter(Boolean).join("\n\n");
+  const { body, tools, hasTools, skills, hasSkills, skillsInherit } = parseBotMarkdown(readFileSync(file, "utf8"));
+  const notes = [];
+  const capabilities = context.capabilities;
+  // bot 声明的工具集是它的默认权限边界；调用方显式指定的工具/排除项优先。
+  // 声明了 tools: 但解析为空 → fail-closed（不给工具），不能静默变成「全部工具」。
+  if (context.options.tools === undefined && context.options.excludeTools === undefined) {
+    if (tools.length > 0) {
+      let selected = tools;
+      if (Array.isArray(capabilities?.tools)) {
+        const available = new Set(capabilities.tools);
+        const missing = tools.filter((tool) => !available.has(tool));
+        selected = tools.filter((tool) => available.has(tool));
+        if (missing.length > 0) {
+          notes.push(`当前会话缺少 bot 声明工具：${missing.join(", ")}（已从本节点工具集移除；请使用替代方案，不要调用不存在的工具）`);
+        }
+        if (selected.length === 0) {
+          throw new Error(`No declared tools available for agentBot "${bot}": ${tools.join(", ")}`);
+        }
+      }
+      configuration.tools = ["!*", ...selected];
+    } else if (hasTools) {
+      configuration.tools = ["!*"];
+    }
+  }
+  // 子 agent 默认不加载全局 skills 目录（Pi 会把每个 skill 的 name/description/location 全量注入
+  // system prompt，实测 167 个 skill = 65,571 字符 / 约 87% 的 system prompt）；bot 本身已有角色说明。
+  // bot frontmatter 可声明 skills: a, b 或 skills: inherit（继承父会话）；调用方显式 skills 优先。
+  if (context.options.skills === undefined) {
+    if (skillsInherit) {
+      // 保留父会话继承的 skills 选择（不写 ["!*"]）
+    } else if (hasSkills && skills.length > 0) {
+      let selected = skills;
+      if (Array.isArray(capabilities?.skills)) {
+        const available = new Set(capabilities.skills);
+        const missing = skills.filter((skill) => !available.has(skill));
+        selected = skills.filter((skill) => available.has(skill));
+        if (missing.length > 0) {
+          notes.push(`当前会话缺少 bot 声明 skill：${missing.join(", ")}（已移除）`);
+        }
+      }
+      configuration.skills = selected.length > 0 ? ["!*", ...selected] : ["!*"];
+    } else {
+      configuration.skills = ["!*"];
+    }
+  }
+  const append = [body, AGENT_DECISION_POLICY, ...notes].filter(Boolean).join("\n\n");
   if (append) {
     configuration.systemPromptAppend = configuration.systemPromptAppend
       ? `${configuration.systemPromptAppend}\n\n${append}`
       : append;
-  }
-  // bot 声明的工具集是它的默认权限边界；调用方显式指定的工具/排除项优先。
-  // 声明了 tools: 但解析为空 → fail-closed（不给工具），不能静默变成「全部工具」。
-  if (context.options.tools === undefined && context.options.excludeTools === undefined) {
-    if (tools.length > 0) configuration.tools = ["!*", ...tools];
-    else if (hasTools) configuration.tools = ["!*"];
-  }
-  // 子 agent 默认不加载全局 skills 目录（Pi 会把每个 skill 的 name/description/location 全量注入
-  // system prompt，实测 167 个 skill = 65,571 字符 / 约 87% 的 system prompt）；bot 本身已有角色说明。
-  // 需要某个 skill 时由调用方显式传 skills 选择器覆盖。
-  if (context.options.skills === undefined) {
-    configuration.skills = ["!*"];
   }
 }
 
@@ -1351,8 +1398,9 @@ export const fixFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
-      timeoutMs: { type: "integer", minimum: 60000, maximum: 600000 },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 1800000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
+      gateProfile: { type: "string", enum: ["strict", "balanced"] },
       __implementation: { type: "string" },
     },
     ["task"],
@@ -1452,6 +1500,10 @@ export const fixFlow = {
       }
       const approvalMode = input.approval ?? defaults.approval ?? "never";
       const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
+      const gateProfile = input.gateProfile ?? defaults.gateProfile ?? "strict";
+      if (gateProfile === "balanced") {
+        history.push("warn: gateProfile=balanced（fixFlow 允许改测试/控制文件，仅限受信项目显式配置；revert-red 仍会尝试验证）");
+      }
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
       let preApprovalDone = false;
@@ -1571,7 +1623,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: gateProfile !== "balanced", configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1758,7 +1810,7 @@ export const fixFlow = {
         );
 
         collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: gateProfile !== "balanced", configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1886,7 +1938,7 @@ export const featureFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
-      timeoutMs: { type: "integer", minimum: 60000, maximum: 600000 },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 1800000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
       __implementation: { type: "string" },
     },

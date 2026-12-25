@@ -5,8 +5,9 @@ argument-hint: "<缺陷描述>"
 用固定的 `fixFlow` workflow 修这个 bug。不要在主线自己改代码，也不要临时派 ad-hoc subagent。
 
 启动前检查（必须）：
+- 路由自检：如果任务需要改测试文件/构建或门禁配置（除非项目已显式配置 `gateProfile:"balanced"`）、需要 MCP/浏览器/特定 skill、属于探索性/只读调研、无法写出定向 `verifyCommand`、或包含 >3 个独立子目标 → **不要用 fixFlow**，改走 `/workflow` 动态脚本或主线直接做。
 - 任务拆分：如果缺陷包含多个独立子目标/多文件批量改动/需要全量渲染或多种全量验收 → 先拆成多个 workflow run，每个只给一个最小可验证子目标与定向 `verifyCommand`；不要把巨型任务塞进一次 run。
-- 不要为了绕过超时调大 `timeoutMs`（默认 300000，上限 600000）；节点超时说明任务太大，应拆分或缩小命令。
+- 不要为了绕过超时把 `timeoutMs` 调到 1h（默认 300000，上限 1800000=30min；>300000 写 warn）；节点超时说明任务太大，应拆分或缩小命令。
 - `mode:"fast"` 仅适合小任务；`maxRounds` 默认 2，不要用 1 一把梭。
 - 会话若加载的是旧 extension（看 result.implementation），先 `/reload` 或开新会话。
 

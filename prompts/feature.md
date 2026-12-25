@@ -5,8 +5,9 @@ argument-hint: "<需求描述>"
 用固定的 `featureFlow` workflow 做这个需求。不要在主线自己改代码，也不要临时派 ad-hoc subagent。
 
 启动前检查（必须）：
+- 路由自检：如果任务只是调 tool/skill/MCP 的轻任务、纯只读调研/审计、强依赖特定 skill/浏览器 MCP、或没有确定性验收方式 → 改走主线 / `subagent` / `/workflow` 动态脚本，不要硬套 featureFlow。
 - 任务拆分：需求包含 >3 个独立子目标、多页/批量资产、或多种全量验收（全量渲染/audit/盲评包等）→ 先拆成多个 workflow run，每次一个可验证子目标；实现阶段只跑最小定向检查，全量验收交给宿主/单独收尾 run。
-- 不要为了绕过超时调大 `timeoutMs`（默认 300000，上限 600000）；节点超时说明任务太大，应拆分。
+- 不要为了绕过超时把 `timeoutMs` 调到 1h（默认 300000，上限 1800000=30min；>300000 写 warn）；节点超时说明任务太大，应拆分。
 - `mode:"fast"` 仅适合小任务（跳过调研）；大任务用 `auto`/`full`，`maxRounds` 保持 2。
 - 会话若加载的是旧 extension（看 result.implementation），先 `/reload` 或开新会话。
 

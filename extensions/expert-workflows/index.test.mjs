@@ -1505,14 +1505,14 @@ test("timeoutMs 覆盖各节点超时（含 engineer handle create/send）", asy
   assert.equal(seen.find((s) => s.kind === "agent" && s.bot === "troubleshooter").timeoutMs, 600000);
   assert.equal(seen.find((s) => s.kind === "create").timeoutMs, 600000);
   assert.equal(seen.find((s) => s.kind === "send").timeoutMs, 600000);
-  assert.equal(fixFlow.input.properties.timeoutMs.maximum, 600000);
-  assert.equal(featureFlow.input.properties.timeoutMs.maximum, 600000);
+  assert.equal(fixFlow.input.properties.timeoutMs.maximum, 1800000);
+  assert.equal(featureFlow.input.properties.timeoutMs.maximum, 1800000);
 });
 
 test("readProjectDefaults 读取 timeoutMs 并过滤越界值", () => {
-  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 600000 }), { trusted: true }).timeoutMs, 600000);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1800000 }), { trusted: true }).timeoutMs, 1800000);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1000 }), { trusted: true }).timeoutMs, undefined);
-  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 700000 }), { trusted: true }).timeoutMs, undefined);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1800001 }), { trusted: true }).timeoutMs, undefined);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 99999999 }), { trusted: true }).timeoutMs, undefined);
 });
 
@@ -2165,4 +2165,106 @@ test("0.22: 并行双视角 review 合并保留 needsHuman", async () => {
   assert.equal(result.ok, true);
   assert.ok(result.needsHuman.includes("review: 确认 API 兼容性"));
   assert.ok(result.needsHuman.includes("review: 补充契约测试建议"));
+});
+
+// ---------------------------------------------------------------------------
+// 0.23.0 能力协商（工具/技能可选降级）+ gateProfile
+// ---------------------------------------------------------------------------
+
+test("0.23: parseBotMarkdown 支持 skills frontmatter（flow/block/inherit）", () => {
+  const flow = parseBotMarkdown("---\ntools: read\nskills: [my-skill, other]\n---\nbody\n");
+  assert.deepEqual(flow.tools, ["read"]);
+  assert.deepEqual(flow.skills, ["my-skill", "other"]);
+  assert.equal(flow.hasSkills, true);
+  assert.equal(flow.skillsInherit, false);
+  const block = parseBotMarkdown("---\nskills:\n  - a\n  - b\n---\nbody\n");
+  assert.deepEqual(block.skills, ["a", "b"]);
+  const inherit = parseBotMarkdown("---\nskills: inherit\n---\nbody\n");
+  assert.equal(inherit.skillsInherit, true);
+  assert.equal(inherit.hasSkills, true);
+});
+
+test("0.23: prepareAgentBot 按当前会话能力过滤不可用工具/skill 并给出提示", () => {
+  const configuration = { tools: [], skills: ["root-skill"], extensions: [], systemPromptAppend: "" };
+  prepareAgentBot(configuration, {
+    options: { agentBot: "code-reviewer" },
+    cwd: "/tmp",
+    agentDir: AGENT_DIR,
+    capabilities: { tools: ["read", "bash"], skills: [] },
+  });
+  assert.deepEqual(configuration.tools, ["!*", "read", "bash"]);
+  assert.match(configuration.systemPromptAppend, /缺少 bot 声明工具：grep, find/);
+  assert.deepEqual(configuration.skills, ["!*"]);
+
+  assert.throws(
+    () => {
+      const c = { tools: [], skills: [], extensions: [], systemPromptAppend: "" };
+      prepareAgentBot(c, {
+        options: { agentBot: "code-reviewer" },
+        cwd: "/tmp",
+        agentDir: AGENT_DIR,
+        capabilities: { tools: ["write"], skills: [] },
+      });
+    },
+    /No declared tools available for agentBot "code-reviewer"/,
+  );
+
+  const project = mkdtempSync(join(tmpdir(), "wf-caps-"));
+  mkdirSync(join(project, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(project, ".pi", "agents", "skill-bot.md"), "---\ntools: read\nskills: [my-skill, missing-skill]\n---\nSKILL BOT\n");
+  writeFileSync(join(project, ".pi", "agents", "inherit-bot.md"), "---\ntools: read\nskills: inherit\n---\nINHERIT BOT\n");
+  const skillCfg = { tools: [], skills: ["root-skill"], extensions: [], systemPromptAppend: "" };
+  prepareAgentBot(skillCfg, {
+    options: { agentBot: "skill-bot" },
+    cwd: project,
+    projectCwd: project,
+    projectTrusted: true,
+    agentDir: AGENT_DIR,
+    capabilities: { tools: ["read"], skills: ["my-skill"] },
+  });
+  assert.deepEqual(skillCfg.skills, ["!*", "my-skill"]);
+  assert.match(skillCfg.systemPromptAppend, /缺少 bot 声明 skill：missing-skill/);
+
+  const inheritCfg = { tools: [], skills: ["root-skill"], extensions: [], systemPromptAppend: "" };
+  prepareAgentBot(inheritCfg, {
+    options: { agentBot: "inherit-bot" },
+    cwd: project,
+    projectCwd: project,
+    projectTrusted: true,
+    agentDir: AGENT_DIR,
+    capabilities: { tools: ["read"], skills: ["root-skill"] },
+  });
+  assert.deepEqual(inheritCfg.skills, ["root-skill"], "skills: inherit 保留父会话选择，不写 !*");
+});
+
+test("0.23: gateProfile=balanced 允许 fixFlow 修改测试文件，strict 拒绝", async () => {
+  const dir = makeGitRepo({ "src/a.js": "export const a = 1;\n", "src/a.test.js": "t\n" });
+  const mkCtx = () => {
+    const engineer = {
+      send: async () => {
+        writeFileSync(join(dir, "src/a.js"), "export const a = 2;\n");
+        writeFileSync(join(dir, "src/a.test.js"), "t2\n");
+        return "changed impl + test";
+      },
+    };
+    const agent = async (text, options) => {
+      if (options.agentBot === "troubleshooter") return diagnose;
+      if (options.agentBot === "qa") return verifyPass;
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => engineer;
+    return { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } };
+  };
+  const strict = await fixFlow.run({ task: "x", maxRounds: 1, mode: "full" }, mkCtx());
+  // 恢复基线供 balanced 测试
+  writeFileSync(join(dir, "src/a.js"), "export const a = 1;\n");
+  writeFileSync(join(dir, "src/a.test.js"), "t\n");
+  const balanced = await fixFlow.run({ task: "x", maxRounds: 1, mode: "full", gateProfile: "balanced" }, mkCtx());
+  assert.equal(strict.ok, false);
+  assert.match(strict.history.join("\n"), /测试文件被改动/);
+  assert.equal(balanced.ok, true);
+  assert.match(balanced.history.join("\n"), /gateProfile=balanced/);
+  assert.equal(readProjectDefaults(projectDir({ gateProfile: "balanced" }), { trusted: true }).gateProfile, "balanced");
+  assert.equal(readProjectDefaults(projectDir({ gateProfile: "nope" }), { trusted: true }).gateProfile, undefined);
 });
