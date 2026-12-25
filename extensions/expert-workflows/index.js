@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.18.0";
+export const WORKFLOW_VERSION = "0.19.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -633,6 +633,8 @@ const diagnoseSchema = objectSchema(
     evidence: strings,
     fixPlan: { type: "string" },
     assumptions: strings,
+    blocked: strings,
+    needsHuman: strings,
   },
   ["rootCause", "evidence", "fixPlan"],
 );
@@ -643,6 +645,7 @@ const verifySchema = objectSchema(
     summary: { type: "string" },
     checks: strings,
     failures: strings,
+    needsHuman: strings,
   },
   ["passed", "summary", "failures"],
 );
@@ -653,6 +656,7 @@ const reviewSchema = objectSchema(
     blockers: strings,
     warnings: strings,
     summary: { type: "string" },
+    needsHuman: strings,
   },
   ["pass", "blockers", "warnings", "summary"],
 );
@@ -665,6 +669,8 @@ const researchSchema = objectSchema(
     testCommands: strings,
     risks: strings,
     openQuestions: strings,
+    blocked: strings,
+    needsHuman: strings,
   },
   ["summary", "relevantFiles"],
 );
@@ -674,6 +680,7 @@ const uiSchema = objectSchema(
     pass: { type: "boolean" },
     issues: strings,
     summary: { type: "string" },
+    needsHuman: strings,
   },
   ["pass", "issues", "summary"],
 );
@@ -867,7 +874,8 @@ const reviewPromptRules = `要求：
    门禁会机器核对路径，写不出路径或文件不存在的 blocker 会被判为无效并要求重审。
 4. pass=true 仅当没有 blocker。
 5. 只审查本次 diff 和验证证据；禁止重复运行宿主 verifyCommand、全量测试或全量渲染。
-   需要复现时只跑最小定向命令，总 bash 调用尽量 ≤8 条。`;
+   需要复现时只跑最小定向命令，总 bash 调用尽量 ≤8 条。
+6. 需要人工确认但不阻塞的写进 needsHuman（流程会汇总到结果，但仍按当前结论继续）。`;
 
 const reviewerInstructions = (cwd, task, change, extra) => `你是审查节点，工作目录：${cwd}
 
@@ -991,6 +999,8 @@ function mergeResearchPair(code, risks) {
     testCommands: uniq(code?.testCommands, risks?.testCommands),
     risks: uniq(code?.risks, risks?.risks),
     openQuestions: uniq(code?.openQuestions, risks?.openQuestions),
+    blocked: uniq(code?.blocked, risks?.blocked),
+    needsHuman: uniq(code?.needsHuman, risks?.needsHuman),
   };
 }
 
@@ -1295,6 +1305,7 @@ export const fixFlow = {
       review: reviewSchema,
       gate: gateSchema,
       checks: checksSchema,
+      needsHuman: strings,
       implementation: { type: "string" },
       history: strings,
     },
@@ -1332,6 +1343,7 @@ export const fixFlow = {
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
     const history = [];
+    let needsHuman = [];
     let feedback = "";
     let rootCause = "";
     let changeSummary = "";
@@ -1342,6 +1354,14 @@ export const fixFlow = {
       shellMs: shellStats.ms,
       verifyRuns: shellStats.calls,
     });
+    const collectNeedsHuman = (items, label) => {
+      for (const item of items ?? []) {
+        const text = String(item ?? "").trim();
+        if (!text) continue;
+        const line = label ? `${label}: ${clip(text, 300)}` : clip(text, 300);
+        if (!needsHuman.includes(line)) needsHuman.push(line);
+      }
+    };
     let baseline;
     let baselineSkip;
     let configBaseline;
@@ -1434,6 +1454,7 @@ export const fixFlow = {
           pathCheck.unresolved.length > 0
             ? `invalid:${pathCheck.unresolved.length}/${pathCheck.total}`
             : `ok(${pathCheck.resolved}/${pathCheck.total})`;
+        collectNeedsHuman(review.needsHuman, "review");
         const clean = review.pass && (review.blockers ?? []).length === 0 && pathCheck.unresolved.length === 0;
         if (clean) return { clean: true, review };
         const lines = [buildFeedback(undefined, undefined, review)];
@@ -1469,6 +1490,7 @@ export const fixFlow = {
               rounds: 0,
               rootCause: "(写入前审批未通过，详见 history)",
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1476,6 +1498,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
+        collectNeedsHuman(lastVerify?.needsHuman, "verify");
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
@@ -1511,6 +1534,7 @@ export const fixFlow = {
                   ...(machine.gate ? { gate: machine.gate } : {}),
                   review: review.review,
                   checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
                   implementation: IMPLEMENTATION,
                   history,
                 };
@@ -1525,6 +1549,7 @@ export const fixFlow = {
               ...(machine.gate ? { gate: machine.gate } : {}),
               review: review.review,
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1564,7 +1589,8 @@ export const fixFlow = {
 1. 用 read/grep/find/bash 实际核实现象（能复现就给出最小复现命令与关键输出）。
 2. 把根因定位到具体文件与行号，并说明为什么会错。
 3. 给出最小修复方案（改哪些文件、怎么改），不要直接修改代码。
-4. 不确定的地方写进 assumptions，不要猜成事实。`,
+4. 不确定的地方写进 assumptions，不要猜成事实。
+5. 只有阻塞且无法自行解决时才写 blocked（会立即终止流程交人工）；需要人工确认但不阻塞的写 needsHuman（流程会带入结果但继续按推荐执行）。`,
           { cwd, task: input.task, extra, failure: failureBlock(feedback) },
         ),
         {
@@ -1577,6 +1603,21 @@ export const fixFlow = {
         },
       );
       rootCause = `${diagnose.rootCause}\n证据：${(diagnose.evidence ?? []).join("; ")}\n修复方案：${diagnose.fixPlan}`;
+      collectNeedsHuman(diagnose.needsHuman, "diagnose");
+      if ((diagnose.blocked ?? []).length > 0) {
+        collectNeedsHuman(diagnose.blocked, "diagnose.blocked");
+        history.push(`blocked: diagnose — ${clip((diagnose.blocked ?? []).join("; "), 500)}`);
+        return {
+          ok: false,
+          mode: actualMode,
+          rounds: 0,
+          rootCause,
+          checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
+          implementation: IMPLEMENTATION,
+          history,
+        };
+      }
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
 
       for (let round = 1; round <= maxRounds; round += 1) {
@@ -1596,6 +1637,7 @@ export const fixFlow = {
               rounds: 0,
               rootCause,
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1622,7 +1664,8 @@ export const fixFlow = {
 1. 运行与本次改动最相关的测试 / 类型检查 / lint，贴出实际命令与关键输出。
 2. 只有相关检查全部通过、且改动确实针对根因时，才 passed=true。
 3. failures 每条写清「命令 + 失败要点」，最多 5 条。
-4. 不要修改测试文件；测试文件改动会被门禁判定失败。`,
+4. 不要修改测试文件；测试文件改动会被门禁判定失败。
+5. 需要人工确认但不阻塞的写进 needsHuman（流程会汇总，但仍按你的 passed 结论继续）。`,
             {
               cwd,
               task: input.task,
@@ -1641,6 +1684,7 @@ export const fixFlow = {
           },
         );
 
+        collectNeedsHuman(lastVerify?.needsHuman, "verify");
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
@@ -1677,6 +1721,7 @@ export const fixFlow = {
               changedFiles: checksRecord.changedFiles,
               gateExitCode: lastGate?.exitCode ?? null,
               review: review.review?.summary ?? "",
+              needsHuman: needsHuman.slice(0, 5),
             },
             history,
           });
@@ -1691,6 +1736,7 @@ export const fixFlow = {
               review: review.review,
               ...(lastGate ? { gate: lastGate } : {}),
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1707,6 +1753,7 @@ export const fixFlow = {
           review: lastReview,
           ...(lastGate ? { gate: lastGate } : {}),
           checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
           implementation: IMPLEMENTATION,
           history,
         };
@@ -1722,6 +1769,7 @@ export const fixFlow = {
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
         checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
         implementation: IMPLEMENTATION,
         history,
       };
@@ -1736,6 +1784,7 @@ export const fixFlow = {
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
         checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
@@ -1784,6 +1833,7 @@ export const featureFlow = {
       ui: uiSchema,
       gate: gateSchema,
       checks: checksSchema,
+      needsHuman: strings,
       implementation: { type: "string" },
       history: strings,
     },
@@ -1821,6 +1871,7 @@ export const featureFlow = {
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
     const history = [];
+    let needsHuman = [];
     let feedback = "";
     let changeSummary = "";
     let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
@@ -1830,6 +1881,14 @@ export const featureFlow = {
       shellMs: shellStats.ms,
       verifyRuns: shellStats.calls,
     });
+    const collectNeedsHuman = (items, label) => {
+      for (const item of items ?? []) {
+        const text = String(item ?? "").trim();
+        if (!text) continue;
+        const line = label ? `${label}: ${clip(text, 300)}` : clip(text, 300);
+        if (!needsHuman.includes(line)) needsHuman.push(line);
+      }
+    };
     let research;
     let baseline;
     let baselineSkip;
@@ -1883,7 +1942,8 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 2. 找出项目现有的约定与边界（代码风格、错误处理、状态管理方式）。
 3. 找出可运行的测试入口与命令，区分最小定向命令与宿主全量验收命令。
 4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。
-5. 检索范围限定在相关模块/文件；禁止全仓逐文件扫描或重复 grep，先读已有决策/计划/差异文件。`;
+5. 检索范围限定在相关模块/文件；禁止全仓逐文件扫描或重复 grep，先读已有决策/计划/差异文件。
+6. 只有阻塞且无法自行解决（缺关键权限/凭据/环境）才写 blocked（会立即终止流程）；需要人工确认但不阻塞的写 needsHuman。`;
         const researchOptions = {
           label: "Research",
           agentBot: "researcher",
@@ -1910,6 +1970,22 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           research = await agent(researchPrompt(""), researchOptions);
         }
         log(`调研完成：${clip(research.summary, 300)}`);
+        collectNeedsHuman(research.openQuestions, "research.openQuestions");
+        collectNeedsHuman(research.needsHuman, "research");
+        if ((research.blocked ?? []).length > 0) {
+          collectNeedsHuman(research.blocked, "research.blocked");
+          history.push(`blocked: research — ${clip((research.blocked ?? []).join("; "), 500)}`);
+          return {
+            ok: false,
+            mode: reportedMode,
+            rounds: 0,
+            research,
+            checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
+            implementation: IMPLEMENTATION,
+            history,
+          };
+        }
       }
 
       const engineerModel = modelFor(models, "engineer");
@@ -1938,6 +2014,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               rounds: 0,
               ...(research ? { research } : {}),
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1989,7 +2066,8 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 1. 宿主会在你之后独立执行 verifyCommand；不要重复运行 verifyCommand、全量测试或全量渲染。只运行与改动最相关的定向测试 / 类型检查 / lint 或最小复现，贴出实际命令与关键输出；同一命令不要重复跑。
 2. 只有相关检查全部通过、且新功能确实实现时，才 passed=true。
 3. failures 每条写清「命令 + 失败要点」，最多 5 条。
-4. 总 shell 调用尽量 ≤8 条；若已有宿主/上轮验证证据可直接引用，不要重复造证据。`,
+4. 总 shell 调用尽量 ≤8 条；若已有宿主/上轮验证证据可直接引用，不要重复造证据。
+5. 需要人工确认但不阻塞的写进 needsHuman（流程会汇总，但仍按你的 passed 结论继续）。`,
             {
               cwd,
               task: input.task,
@@ -2008,6 +2086,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           },
         );
 
+        collectNeedsHuman(lastVerify?.needsHuman, "verify");
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
@@ -2053,6 +2132,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           retries: 1,
           timeoutMs: nodeTimeoutMs,
         });
+        collectNeedsHuman(lastReview.needsHuman, "review");
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         checksRecord.reviewPaths =
           pathCheck.unresolved.length > 0
@@ -2086,7 +2166,8 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 
 要求：
 1. 如果项目能启动界面，验证页面渲染与交互；否则静态核对前端改动是否破坏布局 / 交互契约。
-2. 只有界面行为符合需求时 pass=true；issues 写明具体现象与所在组件。`,
+2. 只有界面行为符合需求时 pass=true；issues 写明具体现象与所在组件。
+3. 需要人工确认但不阻塞的写进 needsHuman。`,
               { cwd, task: input.task, change: clip(changeSummary, 3000) },
             ),
             {
@@ -2098,6 +2179,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               ...(modelFor(models, "ui") ? { model: modelFor(models, "ui") } : {}),
             },
           );
+          collectNeedsHuman(lastUi.needsHuman, "ui");
           if (!lastUi.pass) {
             feedback = `UI 验证未通过：${lastUi.summary}\n${(lastUi.issues ?? []).map((issue) => `- ${issue}`).join("\n")}`;
             history.push(`round ${round}: ui failed — ${clip(feedback, 500)}`);
@@ -2116,6 +2198,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               changedFiles: checksRecord.changedFiles,
               gateExitCode: lastGate?.exitCode ?? null,
               review: lastReview.summary ?? "",
+              needsHuman: needsHuman.slice(0, 5),
             },
             history,
           });
@@ -2131,6 +2214,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               ...(lastUi ? { ui: lastUi } : {}),
               ...(lastGate ? { gate: lastGate } : {}),
               checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -2149,6 +2233,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           ...(lastUi ? { ui: lastUi } : {}),
           ...(lastGate ? { gate: lastGate } : {}),
           checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
           implementation: IMPLEMENTATION,
           history,
         };
@@ -2165,6 +2250,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         ...(lastUi ? { ui: lastUi } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
         checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
         implementation: IMPLEMENTATION,
         history,
       };
@@ -2180,6 +2266,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         ...(lastUi ? { ui: lastUi } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
         checks: checksOut(),
+          ...(needsHuman.length ? { needsHuman } : {}),
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
@@ -2292,6 +2379,7 @@ const nativeTaskResultSchema = objectSchema(
     reviewSummary: { type: "string" },
     gateExitCode: { type: "integer" },
     gateMs: { type: "integer" },
+    needsHuman: strings,
     history: strings,
   },
   ["id", "workstream", "ok", "rounds", "history"],
@@ -2443,6 +2531,15 @@ export const nativePipelineFlow = {
       let lastReview;
       let lastGate;
       const taskHistory = [];
+      const taskNeedsHuman = [];
+      const collectTaskNeeds = (items, label) => {
+        for (const item of items ?? []) {
+          const text = String(item ?? "").trim();
+          if (!text) continue;
+          const line = `${label}: ${clip(text, 300)}`;
+          if (!taskNeedsHuman.includes(line)) taskNeedsHuman.push(line);
+        }
+      };
 
       for (let round = 1; round <= maxRounds; round += 1) {
         rounds = round;
@@ -2497,6 +2594,7 @@ export const nativePipelineFlow = {
           { label: `QA ${task.id}`, agentBot: "qa", outputSchema: verifySchema, timeoutMs: NATIVE_VERIFY_TIMEOUT_MS, retries: 1 },
         );
 
+        collectTaskNeeds(lastVerify?.needsHuman, "verify");
         let gateOk = true;
         lastGate = undefined;
         if (taskVerify) {
@@ -2532,6 +2630,7 @@ QA 结果：
           ),
           { label: `Review ${task.id}`, agentBot: "code-reviewer", outputSchema: reviewSchema, timeoutMs: NATIVE_VERIFY_TIMEOUT_MS, retries: 1 },
         );
+        collectTaskNeeds(lastReview?.needsHuman, "review");
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         const reviewClean = lastReview.pass && (lastReview.blockers ?? []).length === 0 && pathCheck.unresolved.length === 0;
         if (lastVerify.passed && gateOk && reviewClean) {
@@ -2558,6 +2657,7 @@ QA 结果：
         ...(lastVerify?.summary ? { verifySummary: String(lastVerify.summary) } : {}),
         ...(lastReview?.summary ? { reviewSummary: String(lastReview.summary) } : {}),
         ...(lastGate ? { gateExitCode: lastGate.exitCode, gateMs: lastGate.durationMs } : {}),
+        ...(taskNeedsHuman.length ? { needsHuman: taskNeedsHuman } : {}),
         history: taskHistory,
       };
       results.push(result);

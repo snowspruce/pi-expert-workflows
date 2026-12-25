@@ -1931,3 +1931,87 @@ test("0.18: nativePipelineFlow 默认 worktree 隔离，失败不应用改动回
   assert.equal(failRes.worktree.applied, false);
   assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), BUGGY);
 });
+
+// ---------------------------------------------------------------------------
+// 0.19.0 needsHuman / blocked 结构化升级
+// ---------------------------------------------------------------------------
+
+test("0.19: fixFlow diagnose blocked 立即终止不调用 engineer，needsHuman 汇总", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-needs-fix-"));
+  const { ctx, engineer } = fakeContext(
+    [{ bot: "troubleshooter", value: { ...diagnose, blocked: ["缺少不可替代的生产凭据"], needsHuman: ["确认凭据归属"] } }],
+    dir,
+  );
+  const result = await fixFlow.run({ task: "修 bug", maxRounds: 1 }, ctx);
+  assert.equal(result.ok, false);
+  assert.equal(result.rounds, 0);
+  assert.equal(engineer.sends.length, 0);
+  assert.match(result.history.join("\n"), /blocked: diagnose — 缺少不可替代的生产凭据/);
+  assert.ok(result.needsHuman.some((x) => x.includes("diagnose.blocked: 缺少不可替代的生产凭据")));
+  assert.ok(result.needsHuman.some((x) => x.includes("diagnose: 确认凭据归属")));
+});
+
+test("0.19: featureFlow research blocked 终止；openQuestions 仅 advisory 汇总不阻断", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-needs-feat-"));
+  const blockedCtx = fakeContext(
+    [{ bot: "researcher", value: { summary: "需要数据库", relevantFiles: ["a.js"], blocked: ["需要生产数据库权限"], needsHuman: ["确认是否可用测试库"] } }],
+    dir,
+  );
+  const blockedRes = await featureFlow.run({ task: "新功能", maxRounds: 1 }, blockedCtx.ctx);
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.rounds, 0);
+  assert.equal(blockedCtx.engineer.sends.length, 0);
+  assert.match(blockedRes.history.join("\n"), /blocked: research — 需要生产数据库权限/);
+  assert.ok(blockedRes.needsHuman.some((x) => x.includes("research.blocked: 需要生产数据库权限")));
+
+  const okCtx = fakeContext(
+    [
+      { bot: "researcher", value: { summary: "可行性 OK", relevantFiles: ["a.js"], openQuestions: ["是否需要兼容旧版格式"] } },
+      { bot: "qa", value: verifyPass },
+      { bot: "code-reviewer", value: reviewPass },
+    ],
+    dir,
+  );
+  const okRes = await featureFlow.run({ task: "新功能", maxRounds: 1 }, okCtx.ctx);
+  assert.equal(okRes.ok, true);
+  assert.ok(okRes.needsHuman.some((x) => x.includes("research.openQuestions: 是否需要兼容旧版格式")));
+});
+
+test("0.19: review needsHuman 汇总到结果并进入 final 审批 context", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-needs-review-"));
+  const { ctx } = fakeContext(
+    [
+      { bot: "troubleshooter", value: diagnose },
+      { bot: "qa", value: verifyPass },
+      { bot: "code-reviewer", value: { ...reviewPass, needsHuman: ["建议人工复核 API 兼容性"] } },
+    ],
+    dir,
+  );
+  const approvals = [];
+  ctx.checkpoint = async (payload) => {
+    approvals.push(payload);
+    return true;
+  };
+  const result = await fixFlow.run({ task: "修 bug", maxRounds: 1, approval: "final" }, ctx);
+  assert.equal(result.ok, true);
+  assert.ok(result.needsHuman.includes("review: 建议人工复核 API 兼容性"));
+  assert.equal(approvals.length, 1);
+  assert.deepEqual(approvals[0].context.needsHuman, ["review: 建议人工复核 API 兼容性"]);
+});
+
+test("0.19: nativePipelineFlow 汇总 review needsHuman 到 task result", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-needs-native-"));
+  const engineer = { send: async () => "done" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return { ...reviewPass, needsHuman: ["真机未验证"] };
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await nativePipelineFlow.run(
+    { task: "custom task", workstream: "I1", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.ok(result.results[0].needsHuman.includes("review: 真机未验证"));
+});
