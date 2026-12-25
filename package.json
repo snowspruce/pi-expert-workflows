@@ -1,7 +1,7 @@
 {
   "name": "pi-expert-workflows",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "type": "module",
   "description": "Fixed bug-fix / new-feature workflows for Pi (pi-extensible-workflows) with agent bots bound from ~/.pi/agent/agents",
   "license": "MIT",

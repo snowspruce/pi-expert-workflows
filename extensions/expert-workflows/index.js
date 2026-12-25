@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.13.0";
+export const WORKFLOW_VERSION = "0.14.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -48,6 +48,14 @@ export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
   .slice(0, 12)}`;
 
 const BOT_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+/** 所有 workflow 子 agent 共用的问题处理准则：尽量不中断，先查清楚再动手，只有严重情况才停。 */
+export const AGENT_DECISION_POLICY = `## 不确定与阻塞的处理（尽量不中断流程）
+- 开始动手前先把问题弄清楚：读代码/契约/测试/文档核实；有歧义时先列出关键问题、候选选项与推荐方案，按推荐方案继续，并写进回复或 assumptions，不要停在中间等人。
+- 已有明确建议（用户说明、上一轮反馈、审查意见、诊断/调研结论）→ 直接按建议执行。
+- 没有建议 → 先自行调研，再给出 2~3 个选项与取舍，选最稳妥且改动最小的一个执行，把选项和理由写清楚。
+- 只有不可逆/破坏性操作（删数据、force push、生产变更）、缺失且无法替代的凭据/权限、或安全敏感且拿不准的决策才停止，并明确写出阻塞原因与需要人工确认的问题。
+- 不要静默失败、不要编造结果或验证通过、不要修改测试/门禁让失败变绿灯。`;
 
 const defaultAgentDir = () =>
   process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -197,10 +205,11 @@ export function prepareAgentBot(configuration, context) {
     );
   }
   const { body, tools, hasTools } = parseBotMarkdown(readFileSync(file, "utf8"));
-  if (body) {
+  const append = [body, AGENT_DECISION_POLICY].filter(Boolean).join("\n\n");
+  if (append) {
     configuration.systemPromptAppend = configuration.systemPromptAppend
-      ? `${configuration.systemPromptAppend}\n\n${body}`
-      : body;
+      ? `${configuration.systemPromptAppend}\n\n${append}`
+      : append;
   }
   // bot 声明的工具集是它的默认权限边界；调用方显式指定的工具/排除项优先。
   // 声明了 tools: 但解析为空 → fail-closed（不给工具），不能静默变成「全部工具」。

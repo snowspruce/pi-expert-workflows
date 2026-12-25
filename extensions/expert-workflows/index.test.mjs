@@ -67,6 +67,8 @@ test("agentBot 钩子注入 bot 正文并限制工具集", () => {
     agentDir: AGENT_DIR,
   });
   assert.match(configuration.systemPromptAppend, /代码审查员/);
+  // 子 agent 统一注入问题处理准则（先调研给选项执行推荐；仅严重情况停）
+  assert.match(configuration.systemPromptAppend, /不确定与阻塞的处理/);
   assert.deepEqual(configuration.tools, ["!*", "read", "grep", "find", "bash"]);
   // 默认不加载全局 skills 目录（167 个 skill 描述会撑爆小模型 prompt）
   assert.deepEqual(configuration.skills, ["!*"]);
