@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.19.0";
+export const WORKFLOW_VERSION = "0.19.1";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1612,6 +1612,7 @@ export const fixFlow = {
           mode: actualMode,
           rounds: 0,
           rootCause,
+          ...(lastGate ? { gate: lastGate } : {}),
           checks: checksOut(),
           ...(needsHuman.length ? { needsHuman } : {}),
           implementation: IMPLEMENTATION,
@@ -1980,8 +1981,9 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
             mode: reportedMode,
             rounds: 0,
             research,
+            ...(lastGate ? { gate: lastGate } : {}),
             checks: checksOut(),
-          ...(needsHuman.length ? { needsHuman } : {}),
+            ...(needsHuman.length ? { needsHuman } : {}),
             implementation: IMPLEMENTATION,
             history,
           };

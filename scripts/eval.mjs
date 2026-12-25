@@ -339,10 +339,11 @@ async function runAttempt(caseDef) {
     const summary = readJson(join(runDir, "summary.json"), {});
     const toolStats = scanAgentToolStats(runDir);
     const ok = result?.ok ?? null;
-    // 负例（expectOk=false）必须是真的被门禁拦住，而不是崩溃/超时/审批失败导致的 ok=false
+    // 负例（expectOk=false）必须是真的被门禁/结构性阻塞拦住，而不是崩溃/超时/审批失败导致的 ok=false
     const gateFailed = (result?.gate?.exitCode ?? 0) !== 0;
     const crashed = (result?.history ?? []).some((line) => /^error:/.test(String(line)));
-    const verdict = caseDef.expectOk ? ok === true : ok === false && gateFailed && !crashed;
+    const blockedEscalation = (result?.history ?? []).some((line) => /^blocked:/.test(String(line)));
+    const verdict = caseDef.expectOk ? ok === true : ok === false && !crashed && (gateFailed || blockedEscalation);
     attempt = {
       ok,
       verdict: verdict ? "pass" : "fail",
