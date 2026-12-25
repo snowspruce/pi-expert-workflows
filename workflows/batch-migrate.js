@@ -22,7 +22,7 @@ const results = await pipeline("migrate", itemsRecord, {
 const failed = [];
 if (typeof args.verifyCommand === "string" && args.verifyCommand.trim()) {
   phase("verify");
-  const gate = await shell(args.verifyCommand);
+  const gate = await shell(args.verifyCommand, { timeoutMs: 600000 });
   if (gate.exitCode !== 0) {
     failed.push({
       command: args.verifyCommand,

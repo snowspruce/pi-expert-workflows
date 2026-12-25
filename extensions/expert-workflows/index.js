@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.21.0";
+export const WORKFLOW_VERSION = "0.22.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -469,7 +469,7 @@ export function diffBaseline(cwd, baseline) {
 const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 /** 记录宿主 shell 调用次数与耗时（verifyCommand / revert-red 的冗余观测）。 */
 function createShellTracker(rawShell) {
-  const stats = { calls: 0, ms: 0 };
+  const stats = { calls: 0, ms: 0, gateRuns: 0 };
   const shell = async (command, options) => {
     const started = Date.now();
     stats.calls += 1;
@@ -729,6 +729,7 @@ const checksSchema = objectSchema(
     shellCalls: { type: "integer" },
     shellMs: { type: "integer" },
     verifyRuns: { type: "integer" },
+    gateRuns: { type: "integer" },
   },
   [],
 );
@@ -792,7 +793,7 @@ async function runGate(shell, command, timeoutMs = 600000) {
 }
 
 /** 机器核对：测试文件锁定 + 控制文件锁定 + 确定性门禁 + revert-red。 */
-async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline, gateTimeoutMs = 600000, revertRedMode = "auto" }) {
+async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline, gateTimeoutMs = 600000, revertRedMode = "auto", gateStats }) {
   const failures = [];
   const warnings = [];
   let gate;
@@ -824,6 +825,7 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     }
   }
   if (verifyCommand) {
+    if (gateStats) gateStats.gateRuns += 1;
     gate = await runGate(shell, verifyCommand, gateTimeoutMs);
     if (gate.exitCode !== 0) {
       failures.push(`确定性门禁 \`${verifyCommand}\` 退出码 ${gate.exitCode}`);
@@ -921,6 +923,13 @@ export const DEFAULT_WORKFLOW_BUDGET = {
   durationMs: { soft: 1800000, hard: 3600000 },
 };
 
+/** nativePipelineFlow 一个 wave 有多个任务（每任务至少 3 次 launch），默认预算必须更大；可用显式 budget 覆盖。 */
+export const DEFAULT_NATIVE_BUDGET = {
+  tokens: { soft: 2000000, hard: 4000000 },
+  agentLaunches: { soft: 40, hard: 80 },
+  durationMs: { soft: 14400000, hard: 28800000 },
+};
+
 /** 只对 fixFlow/featureFlow/nativePipelineFlow 的调用注入默认预算；调用方已传 budget 或非这三条流程→不动。 */
 /** 读取 workflow 的真实脚本源码（inline script 或 scriptPath 相对 cwd 读文件）。 */
 function workflowSource(input, cwd = process.cwd()) {
@@ -939,7 +948,11 @@ function workflowSource(input, cwd = process.cwd()) {
 export function injectDefaultBudget(input, cwd) {
   if (!input || typeof input !== "object" || input.budget !== undefined) return undefined;
   const script = workflowSource(input, cwd);
-  if (!/\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(script)) return undefined;
+  if (/\bnativePipelineFlow\s*\(/.test(script)) {
+    input.budget = structuredClone(DEFAULT_NATIVE_BUDGET);
+    return input.budget;
+  }
+  if (!/\b(fixFlow|featureFlow)\s*\(/.test(script)) return undefined;
   input.budget = structuredClone(DEFAULT_WORKFLOW_BUDGET);
   return input.budget;
 }
@@ -1004,6 +1017,7 @@ function mergeReviewPair(a, b) {
     pass: Boolean(a?.pass) && Boolean(b?.pass),
     blockers: [...(a?.blockers ?? []), ...(b?.blockers ?? [])],
     warnings: [...(a?.warnings ?? []), ...(b?.warnings ?? [])],
+    needsHuman: [...new Set([...(a?.needsHuman ?? []), ...(b?.needsHuman ?? [])])],
     summary: `[correctness] ${a?.summary ?? ""} | [tests] ${b?.summary ?? ""}`.slice(0, 1200),
   };
 }
@@ -1060,9 +1074,16 @@ const WORKTREE_IGNORED_SKIP = /(^|\/)(node_modules|\.venv|venv|\.git|coverage|\.
 const workflowLockDir = () => process.env.PI_WORKFLOW_LOCK_DIR || join(defaultAgentDir(), "workflow-locks");
 
 function workflowLockFile(cwd) {
-  let real = cwd;
+  let keyPath = cwd;
   try {
-    real = realpathSync(cwd);
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (top) keyPath = top;
+  } catch {
+    // 非 git 仓库或 git 不可用：退回 cwd
+  }
+  let real = keyPath;
+  try {
+    real = realpathSync(keyPath);
   } catch {
     // 路径不存在时按原串
   }
@@ -1182,6 +1203,9 @@ export function stampResumeGuard(input, cwd) {
   const args = input.args;
   if (args && typeof args === "object" && !Array.isArray(args)) {
     input.args = { ...args, __implementation: IMPLEMENTATION };
+  } else if (args === undefined && (hasScriptPath || touchesFixedFlow)) {
+    // 无 args 的 scriptPath/args 转发脚本也要打戳，否则 resume 保护会被绕过
+    input.args = { __implementation: IMPLEMENTATION };
   }
 }
 
@@ -1393,6 +1417,7 @@ export const fixFlow = {
       shellCalls: shellStats.calls,
       shellMs: shellStats.ms,
       verifyRuns: shellStats.calls,
+      gateRuns: shellStats.gateRuns,
     });
     const collectNeedsHuman = (items, label) => {
       for (const item of items ?? []) {
@@ -1546,8 +1571,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
-        collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1734,7 +1758,7 @@ export const fixFlow = {
         );
 
         collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1929,6 +1953,7 @@ export const featureFlow = {
       shellCalls: shellStats.calls,
       shellMs: shellStats.ms,
       verifyRuns: shellStats.calls,
+      gateRuns: shellStats.gateRuns,
     });
     const collectNeedsHuman = (items, label) => {
       for (const item of items ?? []) {
@@ -2145,7 +2170,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         );
 
         collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -2473,6 +2498,7 @@ const nativePipelineOutput = objectSchema(
     shellCalls: { type: "integer" },
     shellMs: { type: "integer" },
     verifyRuns: { type: "integer" },
+    gateRuns: { type: "integer" },
     worktree: worktreeSchema,
     implementation: { type: "string" },
     history: strings,
@@ -2567,6 +2593,7 @@ export const nativePipelineFlow = {
 
     const results = [];
     let allOk = blocked.length === 0;
+    let gateRuns = 0;
     const nativeGateTimeout = Math.max(600000, NATIVE_TASK_TIMEOUT_MS);
 
     try {
@@ -2656,6 +2683,7 @@ export const nativePipelineFlow = {
         let gateOk = true;
         lastGate = undefined;
         if (taskVerify) {
+          gateRuns += 1;
           lastGate = await runGate(shell, taskVerify, nativeGateTimeout);
           gateOk = lastGate.exitCode === 0;
         }
@@ -2730,6 +2758,7 @@ QA 结果：
 
     if (allOk && input.finalVerifyCommand) {
       phase("final verify");
+      gateRuns += 1;
       const finalGate = await runGate(shell, input.finalVerifyCommand, nativeGateTimeout);
       if (finalGate.exitCode !== 0) {
         allOk = false;
@@ -2754,6 +2783,7 @@ QA 结果：
       shellCalls: shellStats.calls,
       shellMs: shellStats.ms,
       verifyRuns: shellStats.calls,
+      gateRuns,
       implementation: IMPLEMENTATION,
       history,
     };

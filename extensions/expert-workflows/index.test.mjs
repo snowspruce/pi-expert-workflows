@@ -30,6 +30,7 @@ import registerExtension, {
   injectDefaultBudget,
   registerBudgetHook,
   DEFAULT_WORKFLOW_BUDGET,
+  DEFAULT_NATIVE_BUDGET,
   hashWorkflowConfigs,
   diffWorkflowConfigs,
   runRevertRed,
@@ -1373,6 +1374,8 @@ test("injectDefaultBudget：只给三条固定流程补 budget，且不覆盖已
 
   const native = { script: "return await nativePipelineFlow(args)" };
   assert.ok(injectDefaultBudget(native));
+  assert.deepEqual(native.budget, DEFAULT_NATIVE_BUDGET);
+  assert.ok(DEFAULT_NATIVE_BUDGET.agentLaunches.hard >= 80, "native wave 多任务需要更大的 launch 预算");
 });
 
 test("扩展 default export 注册 tool_call 钩子注入默认预算", async () => {
@@ -1703,6 +1706,7 @@ test("0.17: checks 记录 shell 调用统计；verifyCommand 默认跑 3 次（g
   assert.equal(result.checks.revertRed, "red-ok");
   assert.equal(result.checks.shellCalls, 3);
   assert.equal(result.checks.verifyRuns, 3);
+  assert.equal(result.checks.gateRuns, 1);
   assert.ok(result.checks.shellMs >= 0);
   assert.ok(typeof result.gate.durationMs === "number");
 });
@@ -1757,6 +1761,7 @@ test("0.17: revertRed=off 只跑 1 次门禁；auto 对慢门禁自动跳过；o
     assert.equal(on.ok, true);
     assert.equal(on.checks.revertRed, "red-ok");
     assert.equal(on.checks.shellCalls, 3);
+    assert.equal(on.checks.gateRuns, 1);
   } finally {
     if (prev === undefined) delete process.env.PI_WORKFLOW_HEAVY_GATE_MS;
     else process.env.PI_WORKFLOW_HEAVY_GATE_MS = prev;
@@ -2064,6 +2069,12 @@ test("0.20: scriptPath 指向固定流程时注入默认预算与 resume 戳；�
   // 绝对路径 scriptPath 同样生效
   const abs = { scriptPath: join(dir, "saved-fix.js"), args: { task: "x" } };
   assert.deepEqual(injectDefaultBudget(abs, "/tmp"), DEFAULT_WORKFLOW_BUDGET);
+
+  // 无 args 的 scriptPath 也要打 resume 戳
+  const noArgs = { scriptPath: "saved-fix.js" };
+  assert.deepEqual(injectDefaultBudget(noArgs, dir), DEFAULT_WORKFLOW_BUDGET);
+  stampResumeGuard(noArgs, dir);
+  assert.deepEqual(noArgs.args, { __implementation: IMPLEMENTATION });
 });
 
 test("0.20: tool_call 钩子按 ctx.cwd 解析 relative scriptPath", async () => {
@@ -2112,4 +2123,46 @@ test("0.21: 仓库 agents/*.md 均有效、工具不为空、无死引用/遗留
     assert.ok(!text.includes("SKILL.md"), `${file}: still references SKILL.md`);
     assert.ok(!/^async:\s/m.test(text), `${file}: has legacy async frontmatter`);
   }
+});
+
+test("0.22: 并发锁按 git 仓库根目录去重（子目录共享同一把锁）", () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n" });
+  mkdirSync(join(dir, "sub"), { recursive: true });
+  const rootLock = acquireRepoLock(dir, { flow: "fix", runId: "root" });
+  assert.equal(rootLock.ok, true);
+  const subLock = acquireRepoLock(join(dir, "sub"), { flow: "fix", runId: "sub" });
+  assert.equal(subLock.ok, false);
+  assert.match(subLock.reason, /同一仓库已有 workflow 正在运行/);
+  rootLock.release();
+  const after = acquireRepoLock(join(dir, "sub"), { flow: "fix", runId: "sub2" });
+  assert.equal(after.ok, true);
+  after.release();
+});
+
+test("0.22: 并行双视角 review 合并保留 needsHuman", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-review-needs-"));
+  const engineer = { send: async () => "ok" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") {
+      return /测试充分性/.test(text)
+        ? { ...reviewPass, needsHuman: ["补充契约测试建议"] }
+        : { ...reviewPass, needsHuman: ["确认 API 兼容性"] };
+    }
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const parallel = async (name, tasks) => {
+    const out = {};
+    for (const [key, fn] of Object.entries(tasks)) out[key] = await fn();
+    return out;
+  };
+  const result = await fixFlow.run(
+    { task: "x", maxRounds: 1, mode: "full", parallel: true },
+    { agent, parallel, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.ok(result.needsHuman.includes("review: 确认 API 兼容性"));
+  assert.ok(result.needsHuman.includes("review: 补充契约测试建议"));
 });
