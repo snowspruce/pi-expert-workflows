@@ -110,6 +110,7 @@ featureFlow:
 - 子 agent 的工具上限继承父会话：父会话用 `--tools` 收窄过工具时，workflow 子 agent 也只剩 `workflow_result`，整条链路会失败。
 - 各节点靠 `outputSchema` 门禁（qa 的 `passed`/`failures`、审查的 `pass`/`blockers`）判定；`verifyCommand` 才是不依赖模型判断的确定性门禁。
 - 阶段之间不共享对话：engineer 用 handle 保持跨轮上下文，qa / reviewer 每轮全新，只看实际 diff 与上一轮反馈。
+- 软链文件不入基线（记入 `unreadable`，不物化、不被 rollback 删除）；`validateBlockers` 支持绝对路径/空格/CJK/无扩展名路径与软链 cwd。
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
 - revert-red 在临时目录跑的是 `verifyCommand`，只对“测试能独立运行”的项目有效；依赖外部服务或数据库的项目会 `skipped`/误判，需手工确认口径。

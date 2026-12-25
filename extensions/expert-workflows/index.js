@@ -24,6 +24,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  lstatSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -316,7 +317,12 @@ export function snapshotBaseline(cwd, files, limits = BASELINE_LIMITS) {
   for (const rel of files) {
     const src = join(cwd, rel);
     try {
-      const stat = statSync(src);
+      const stat = lstatSync(src);
+      // 软链按「未知」记入 unreadable：不物化成普通文件、回滚也不会删它
+      if (stat.isSymbolicLink()) {
+        unreadable.push(rel);
+        continue;
+      }
       if (!stat.isFile()) continue;
       const buffer = readFileSync(src);
       bytes += buffer.length;
@@ -691,8 +697,6 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     gate = await runGate(shell, verifyCommand);
     if (gate.exitCode !== 0) {
       failures.push(`确定性门禁 \`${verifyCommand}\` 退出码 ${gate.exitCode}`);
-    }
-    if (gate.exitCode !== 0) {
       revertRed = "skipped: 门禁未通过，无需 revert-red";
     } else if (baseline) {
       const revert = await runRevertRed(shell, cwd, baseline, verifyCommand);

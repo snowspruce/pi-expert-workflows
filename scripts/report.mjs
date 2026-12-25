@@ -196,6 +196,7 @@ for (const run of runs) {
   });
 }
 
+const esc = (value) => String(value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
 const fmtUsd = (value) => `$${Number(value).toFixed(4)}`;
 const fmtMs = (ms) => `${(Number(ms) / 1000).toFixed(1)}s`;
 const pct = (v) => `${(v * 100).toFixed(0)}%`;
@@ -233,7 +234,7 @@ console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 for (const w of report.workflows) {
   const modes = Object.entries(w.modes).map(([mode, count]) => `${mode}:${count}`).join(" ");
   console.log(
-    `| ${w.workflow} | ${w.runs} | ${pct(w.okRate)} (${w.ok}/${w.runs}) | ${modes} | ${w.avgRounds.toFixed(2)} | ${w.avgTokens} | ${fmtUsd(w.avgCostUsd)} | ${fmtUsd(w.costUsd)} | ${fmtMs(w.avgDurationMs)} | ${(w.agentLaunches / w.runs).toFixed(1)} |`,
+    `| ${esc(w.workflow)} | ${w.runs} | ${pct(w.okRate)} (${w.ok}/${w.runs}) | ${esc(modes)} | ${w.avgRounds.toFixed(2)} | ${w.avgTokens} | ${fmtUsd(w.avgCostUsd)} | ${fmtUsd(w.costUsd)} | ${fmtMs(w.avgDurationMs)} | ${(w.agentLaunches / w.runs).toFixed(1)} |`,
   );
 }
 
@@ -242,7 +243,7 @@ console.log("| workflow | 节点 | 调用次数 | 总 tokens | 总成本 | 平�
 console.log("| --- | --- | --- | --- | --- | --- | --- |");
 for (const r of report.roles) {
   console.log(
-    `| ${r.workflow} | ${r.role} | ${r.calls} | ${r.tokens} | ${fmtUsd(r.costUsd)} | ${fmtMs(r.durationMs / r.calls)} | ${r.failures} |`,
+    `| ${esc(r.workflow)} | ${esc(r.role)} | ${r.calls} | ${r.tokens} | ${fmtUsd(r.costUsd)} | ${fmtMs(r.durationMs / r.calls)} | ${r.failures} |`,
   );
 }
 
@@ -250,7 +251,7 @@ if (report.failures.length) {
   console.log("\n## 失败原因分布\n");
   console.log("| 原因 | 次数 |");
   console.log("| --- | --- |");
-  for (const f of report.failures.slice(0, 15)) console.log(`| ${f.reason.slice(0, 120)} | ${f.count} |`);
+  for (const f of report.failures.slice(0, 15)) console.log(`| ${esc(f.reason.slice(0, 120))} | ${f.count} |`);
 }
 
 console.log("\n## 最近 run\n");

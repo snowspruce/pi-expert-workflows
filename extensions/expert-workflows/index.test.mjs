@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1071,4 +1071,60 @@ test("nativePipelineFlow 所有任务绑定的 bot 文件存在", () => {
     const bot = task.bot ?? { B: "native-backend-engineer", I1: "native-ios-ui-engineer", I2: "native-ios-platform-engineer", M: "native-macos-engineer", Q: "native-qa-release" }[task.workstream];
     assert.ok(bot, `missing bot mapping for ${task.id}`);
   }
+});
+
+test("snapshotBaseline 不物化软链：记入 unreadable，diff/restore 不误报、不删除", () => {
+  const dir = makeGitRepo({ "src/a.js": "export const a = 1;\n" });
+  symlinkSync(join(dir, "src/a.js"), join(dir, "src/link.js"));
+  execFileSync("git", ["add", "-A"], { cwd: dir });
+  execFileSync("git", ["commit", "-qm", "link"], {
+    cwd: dir,
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  });
+  const files = repoFiles(dir);
+  const baseline = snapshotBaseline(dir, files);
+  assert.ok((baseline.unreadable ?? []).includes("src/link.js"));
+  assert.equal(baseline.hashes.has("src/link.js"), false);
+  const diff = diffBaseline(dir, baseline);
+  assert.deepEqual(diff.added.filter((f) => f === "src/link.js"), []);
+  restoreBaseline(dir, baseline);
+  assert.ok(existsSync(join(dir, "src/link.js")));
+});
+
+test("validateBlockers 对软链 cwd（/tmp → /private/tmp 风格）仍能核对", () => {
+  const repo = makeGitRepo({ "src/a.js": "line1\nline2\n" });
+  const linkDir = mkdtempSync(join(tmpdir(), "wf-linkcwd-"));
+  const alias = join(linkDir, "repo");
+  symlinkSync(repo, alias);
+  const res = validateBlockers(["src/a.js:2 ok"], alias);
+  assert.equal(res.resolved, 1);
+  assert.equal(res.unresolved.length, 0);
+});
+
+test("fixFlow catch 返回字段齐全（含必需键与上一轮 verify）", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let calls = 0;
+  const engineer = { sends: [], send: async () => "did" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") {
+      calls += 1;
+      if (calls === 1) return { passed: false, summary: "fail", failures: ["boom"] };
+      throw new Error("provider crash round2");
+    }
+    throw new Error("unexpected");
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 2, mode: "full" },
+    { agent, prompt: fakePrompt, shell: async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-") ? 1 : 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  for (const key of ["ok", "mode", "rounds", "rootCause", "implementation", "history"]) {
+    assert.ok(key in result, `catch 结果缺键 ${key}`);
+  }
+  assert.equal(result.ok, false);
+  assert.equal(result.mode, "full");
+  assert.equal(typeof result.rounds, "number");
+  assert.equal(typeof result.rootCause, "string");
+  assert.deepEqual(result.verify?.failures, ["boom"]);
 });
