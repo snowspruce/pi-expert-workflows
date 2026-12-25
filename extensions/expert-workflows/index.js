@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.23.1";
+export const WORKFLOW_VERSION = "0.23.2";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1575,7 +1575,7 @@ export const fixFlow = {
 
 要求：
 1. 用最小改动修掉根因，不做无关重构，不顺手改格式或相邻代码。
-2. 只改必要文件；**禁止修改测试文件、测试控制文件（package.json 等）与 .pi/ 配置**（被改动会被门禁直接判失败）。
+2. 只改必要文件；${gateProfile === "balanced" ? "本项目 gateProfile=balanced：允许按任务需要更新测试文件，但仍**禁止修改测试控制文件（package.json 等）与 .pi/ 配置**（被改动会被门禁直接判失败）。" : "**禁止修改测试文件、测试控制文件（package.json 等）与 .pi/ 配置**（被改动会被门禁直接判失败）。"}
 3. 开工前先判断范围：如果包含多个独立子目标/多文件批量改动/需要全量测试或全量渲染，不要一口气全做；只完成当前最小可验证闭环，并在回复中列出剩余拆分。
 4. 实现阶段只跑最小定向测试/构建；单条 shell 命令预计超过 120 秒或需要全量渲染/全量验收时不要执行，直接交给宿主/后续任务。
 5. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,

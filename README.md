@@ -71,7 +71,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.23.1`，形如 `0.23.1+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.23.2`，形如 `0.23.2+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -158,6 +158,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
+- 0.23.2：修复 `gateProfile=balanced` 时 fixPrompt 仍禁止改测试的提示词矛盾（允许按任务更新测试文件，控制文件仍禁止）+ 新增真实集成 smoke `npm run smoke`（保存脚本 launch / 能力过滤 / skills inherit / balanced fixFlow / eval 缺 go 预检，5/5 实测通过）。
 - 0.23.1 审查修复：保存脚本改用 `{ ...itemsRecord }` 通过引擎 preflight（并新增 preflight 单测）；`tools/skills` block 写法支持 `inherit`/`*`；`gateProfile=balanced` 仍锁控制文件；`injectDefaultBudget`/resume 匹配剥离注释与字符串；门禁 shell 超时固定 10 分钟；eval 新增 Go/Python 运行时预检与 CI setup-go/setup-python；清理 `__pycache__`；文档数字/查找顺序修正。
 - 0.23.0 泛化增强：项目专用 bots 下沉（native-* → pi-eink `.pi/agents`，schema-guardian → suhehui `.pi/agents`，全局只留 6 个通用 bots；trust.json 加入 pi-eink/suhehui）；bot 工具/skills 按会话能力协商（缺失工具自动剔除并提示，支持 bot `skills:`/`inherit`）；fixFlow 支持受信项目 `gateProfile:"balanced"`；`timeoutMs` 显式上限放宽到 30min（>300s 仍 warn）；prompts/skill/AGENTS 增加启动前路由自检（需改测试/MCP/skill/探索调研/超大任务不走固定流程）；新增 4 个 `workflows/*.js` 保存脚本的 vm 执行语义测试（pipeline/parallel/shell timeout/修复循环）。
 - 0.22.0 二次审查修复：`nativePipelineFlow` 独立默认预算（避免默认 `agentLaunches 12` 在 wave 多任务必然 `budget_exhausted`）；`stampResumeGuard` 对无 args 的 scriptPath/args 脚本补戳；`mergeReviewPair` 保留 `needsHuman`；eval 负例排除门禁 `-1` 超时；并发锁按 `git rev-parse --show-toplevel` 对齐同一仓库子目录；`checks` 新增 `gateRuns` 区分门禁次数与 verify 总执行次数；保存脚本 `shell()` 加 600s 超时；修正 README/AGENTS 口径与 skill 的 schema-guardian 说明。
@@ -207,6 +208,7 @@ node scripts/eval.mjs --only=feature-order-state-machine,fix-inventory-reservati
 ## 回顾报告（历史 run 汇总）
 
 ```sh
+npm run smoke                  # 真实集成 smoke（5 场景，消耗少量模型 token，需 pi/登录凭据/go/python3）
 npm run report                 # Markdown 表格
 node scripts/report.mjs --json --limit=100
 node scripts/report.mjs --exclude=eval-     # 排除金标 eval run（默认名 eval-<caseId>）

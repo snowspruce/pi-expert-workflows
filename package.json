@@ -1,7 +1,7 @@
 {
   "name": "pi-expert-workflows",
   "private": true,
-  "version": "0.23.1",
+  "version": "0.23.2",
   "type": "module",
   "description": "Fixed bug-fix / new-feature workflows for Pi (pi-extensible-workflows) with agent bots bound from ~/.pi/agent/agents",
   "license": "MIT",
@@ -9,7 +9,8 @@
     "test": "node --test extensions/expert-workflows/index.test.mjs",
     "eval": "node scripts/eval.mjs",
     "report": "node scripts/report.mjs",
-    "ci": "sh scripts/ci.sh"
+    "ci": "sh scripts/ci.sh",
+    "smoke": "node scripts/integration-smoke.mjs"
   },
   "dependencies": {
     "pi-extensible-workflows": "^6.4.0"
