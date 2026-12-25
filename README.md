@@ -70,7 +70,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.20.0`，形如 `0.20.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.21.0`，形如 `0.21.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -154,6 +154,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
+- 0.21.0 Agent bot 审查修复：`AGENT_DECISION_POLICY` 增加“bot 角色说明与 workflow 宿主约束冲突时以宿主为准”；`qa`/`researcher`/`fullstack-engineer`/`troubleshooter`/`ui-operator`/`code-reviewer` 清除 `SKILL.md` 死引用与遗留 `async:true`，去掉“完整跑全量测试/全局扫描/必须 lint/typecheck”等冲突硬要求，`ui-operator` 改为按实际可用工具并支持无浏览器截图降级；native bots 标注仅限 pi-eink 且 `native-ios-ui-engineer` 显式要求 `DESIGN.md`/冻结 DesignSystem；`schema-guardian` 标注仅限 suhehui/PostgreSQL 并改用环境变量测试库；nightly eval 补装并启用 `pi-web-access`；仓库 `agents/` 与用户目录同步并由单测校验。
 - 0.20.0 动态 workflow 与防失控：`scriptPath` 支持默认预算/resume 戳、未知 bot 报错列可用 bot（`listAvailableBots`）；`timeoutMs` 上限收紧到 600000 且 >300000 写 warn、默认预算收紧到 250k/500k tokens 与 6/12 launches；engineer/research prompt 与 `/fix` `/feature` 模板加入任务拆分前置检查、禁止实现阶段跑 >120s 全量渲染/测试/verifyCommand；新增 `skills/workflow-authoring`、`/workflow` 命令、`workflows/*.js` 保存脚本示例。
 - 0.19.0 质量与运营：节点输出统一支持 `needsHuman`（需人工确认但不阻塞，流程汇总进 `result.needsHuman`）、diagnose/research 支持 `blocked`（严重阻塞立即终止并交人工）；eval 记录子 agent 自身工具调用统计（`agentToolCalls`/`agentBashCalls`/`agentBashDuplicate`，从 agent session jsonl 统计）；eval 超时/收到 SIGTERM 时按进程组 SIGKILL 清理 pi 子进程并清理 `.partial`；新增 `.github/workflows/eval.yml` nightly/手动 eval（配置 `DEEPSEEK_API_KEY` secret 后自动跑，未配置则跳过）；补齐仓库内 6 个专家 bot 便于 CI 复现。
 - 0.18.0 生产级加固：`nativePipelineFlow` 默认同样走 `runWithIsolation`（新增 `isolate` 入参，`ok` 才应用改动回主工作区，失败留在 worktree）；同仓库并发互斥锁（`~/.pi/agent/workflow-locks/<cwd哈希>.lock`，存活 pid 持锁直接拒绝并发并返回 `ok:false` + `lock:` history，死 pid 残留锁自动回收，`PI_WORKFLOW_LOCK_DIR` 可覆盖）；resume 版本保护（`tool_call` 钩子把 `IMPLEMENTATION` 写入 `args.__implementation`，resume 旧 args 时版本不匹配直接拒绝，避免 journal 回放旧源码结果；不经过 `args` 的手写 script 或 0.18 之前的旧 run 不受保护）。
@@ -165,7 +166,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 ## 测试
 
 ```sh
-npm test        # 快速单测（93 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（94 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 

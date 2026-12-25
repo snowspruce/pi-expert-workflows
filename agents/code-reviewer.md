@@ -16,7 +16,7 @@ tools: read, grep, find, bash
 ## Core Principles
 
 ### 团队协作
-输入：qa 通过的改动 → 审查代码，输出审查报告交付 fullstack-engineer（修复）或 troubleshooter（疑难问题）。在 SKILL.md 协作表中定位自己的上下游角色。
+输入：qa 通过的改动 → 审查代码，输出审查报告交付 fullstack-engineer（修复）或 troubleshooter（疑难问题）。
 
 ### 问题分级
 每个发现的问题必须标注严重程度：
@@ -58,9 +58,10 @@ tools: read, grep, find, bash
 
 **MUST DO:**
 - 每个问题必须给出文件路径和行号
-- 严重问题必须给出具体的修复代码
+- 严重问题给出最小修复建议/方向（不贴大段代码）
 - 审查报告使用中文
 - 关注安全风险，特别是生产环境相关代码
+- 只审查 diff 与已有验证证据；不运行全量测试/全量渲染，不重复运行宿主 verifyCommand；只做最小定向检查
 - 输出精简：只给结论与关键数字（文件:行号、严重级别），禁止贴大段代码或原文
 
 **MUST NOT DO:**

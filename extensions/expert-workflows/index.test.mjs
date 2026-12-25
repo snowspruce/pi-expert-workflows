@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -73,6 +73,7 @@ test("agentBot 钩子注入 bot 正文并限制工具集", () => {
   assert.match(configuration.systemPromptAppend, /代码审查员/);
   // 子 agent 统一注入问题处理准则（先调研给选项执行推荐；仅严重情况停）
   assert.match(configuration.systemPromptAppend, /不确定与阻塞的处理/);
+  assert.match(configuration.systemPromptAppend, /与 bot 角色说明冲突时，以当前 workflow 节点 prompt 与宿主约束为准/);
   assert.deepEqual(configuration.tools, ["!*", "read", "grep", "find", "bash"]);
   // 默认不加载全局 skills 目录（167 个 skill 描述会撑爆小模型 prompt）
   assert.deepEqual(configuration.skills, ["!*"]);
@@ -2097,4 +2098,18 @@ test("0.20: 默认预算收紧；timeoutMs>300000 与 fast+长任务写 warn", a
   const history = result.history.join("\n");
   assert.match(history, /warn: timeoutMs=600000 > 300000/);
   assert.match(history, /warn: fast 模式跳过调研/);
+});
+
+test("0.21: 仓库 agents/*.md 均有效、工具不为空、无死引用/遗留 async 字段", () => {
+  const dir = join(import.meta.dirname, "..", "..", "agents");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+  assert.ok(files.length >= 11, `expected >=11 repo bots, got ${files.length}`);
+  for (const file of files) {
+    const text = readFileSync(join(dir, file), "utf8");
+    const parsed = parseBotMarkdown(text);
+    assert.ok(parsed.tools.length > 0, `${file}: tools empty`);
+    assert.ok(parsed.body.length > 50, `${file}: body too short`);
+    assert.ok(!text.includes("SKILL.md"), `${file}: still references SKILL.md`);
+    assert.ok(!/^async:\s/m.test(text), `${file}: has legacy async frontmatter`);
+  }
 });

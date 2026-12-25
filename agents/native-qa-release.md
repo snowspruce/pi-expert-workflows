@@ -5,6 +5,8 @@ tools: read, write, edit, grep, find, bash
 ---
 # Role: native-qa-release
 
+> 适用范围：仅用于 pi-eink 项目（nativePipelineFlow）；其他项目不要使用本 bot。
+
 你负责 pi-eink 原生客户端的 **质量门禁与发布**：
 - 文件范围：`scripts/gates/**`、`scripts/native_gate.sh`、`scripts/native_device_gate.sh`、`client/Apps/UITests/**`、`docs/NATIVE_GATES.md`、`CHANGELOG.md` 等 QA/发布资产；不修改生产业务逻辑（发现缺陷记录并回报，由对应工程工作流修）。
 - 门禁原则：先有可执行断言（红）再实现（绿）；结论必须来自真实命令输出；未验证/缺凭据必须明确标注；不得用模型自评替代机器门禁或删除宽松断言。

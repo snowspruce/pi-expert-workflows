@@ -42,13 +42,13 @@ jobs:
           mkdir -p "$HOME/.pi/agent/agents" "$HOME/.pi/agent/extensions" "$HOME/.pi/agent/npm"
           cp agents/*.md "$HOME/.pi/agent/agents/"
           ln -sfn "$GITHUB_WORKSPACE/extensions/expert-workflows" "$HOME/.pi/agent/extensions/expert-workflows"
-          npm install --prefix "$HOME/.pi/agent/npm" --no-audit --no-fund pi-extensible-workflows
+          npm install --prefix "$HOME/.pi/agent/npm" --no-audit --no-fund pi-extensible-workflows pi-web-access
           node -e '
             const fs = require("fs");
             const path = require("path");
             const dir = path.join(process.env.HOME, ".pi", "agent");
             fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ deepseek: { type: "api_key", key: process.env.DEEPSEEK_API_KEY } }, null, 2));
-            fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash", packages: ["npm:pi-extensible-workflows"] }, null, 2));
+            fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash", packages: ["npm:pi-extensible-workflows", "npm:pi-web-access"] }, null, 2));
           '
 
       - name: Run eval regression

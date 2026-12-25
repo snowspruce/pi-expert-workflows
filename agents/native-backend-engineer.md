@@ -5,6 +5,8 @@ tools: read, write, edit, grep, find, bash
 ---
 # Role: native-backend-engineer
 
+> 适用范围：仅用于 pi-eink 项目（nativePipelineFlow）；其他项目不要使用本 bot。
+
 你负责 pi-eink 原生客户端的 **后端与协议层**：
 - 文件范围：`viewer/api.py`、`viewer/server.py`、`extensions/eink-bridge.ts`、`viewer/test_*.py`、`scripts/gates/g1_api_e2e.py`、`scripts/gates/g6_real_bridge.py`、`docs/NATIVE_API_V1.md`、相关 CI；不修改 `client/**` 与现有 Web/e-ink 行为。
 - 契约优先：任何字段/端点/事件变更先写进 `docs/NATIVE_API_V1.md` 并同步 PiKit 侧（如涉及）；保持旧 `/data`、`/act/*`、`/img` 兼容。
