@@ -20,7 +20,7 @@
  * - 中位成本超基线 50% / 平均成本超 100% / 平均轮数比基线高 0.5 → 回归（仅全量且基线非 stale 时比较）
  * 基线本身 passRate 可以 < 1（能力 backlog），不因此判失败。
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
@@ -464,6 +464,19 @@ if (unknownOnly.length > 0) {
 const missingFixtures = cases.filter((c) => !existsSync(join(FIXTURES, c.id)));
 if (missingFixtures.length > 0) {
   console.error(`缺少夹具：${missingFixtures.map((c) => c.id).join(", ")}`);
+  process.exit(2);
+}
+// 跨栈 case 需要运行环境有对应可执行文件，缺工具时在花钱前明确失败
+const requiredBins = new Set();
+for (const c of cases) {
+  const cmd = c.args?.verifyCommand;
+  if (typeof cmd !== "string") continue;
+  if (/(^|[\s;&|])go\s+test\b/.test(cmd)) requiredBins.add("go");
+  if (/(^|[\s;&|])python3?\s+-m\s+unittest\b/.test(cmd)) requiredBins.add("python3");
+}
+const missingBins = [...requiredBins].filter((bin) => spawnSync("sh", ["-c", `command -v ${bin}`], { stdio: "ignore" }).status !== 0);
+if (missingBins.length > 0) {
+  console.error(`当前环境缺少 eval 依赖可执行文件：${missingBins.join(", ")}（相关 case 需要它们；请安装或在 CI 配置 setup-go/setup-python）`);
   process.exit(2);
 }
 if (flag("update-baseline") && cases.length < allCases.length) {

@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
+import { preflight } from "pi-extensible-workflows/validation";
 import test from "node:test";
 
 import registerExtension, {
@@ -1105,9 +1106,11 @@ test("nativePipelineFlow finalVerifyCommand 失败使波次 ok=false；blocked �
 });
 
 test("nativePipelineFlow 所有任务绑定的 bot 文件存在", () => {
+  const repoAgents = join(import.meta.dirname, "..", "..", "agents");
   for (const task of NATIVE_PIPELINE_TASKS) {
     const bot = task.bot ?? { B: "native-backend-engineer", I1: "native-ios-ui-engineer", I2: "native-ios-platform-engineer", M: "native-macos-engineer", Q: "native-qa-release" }[task.workstream];
     assert.ok(bot, `missing bot mapping for ${task.id}`);
+    assert.ok(existsSync(join(repoAgents, `${bot}.md`)), `missing bot template agents/${bot}.md for ${task.id}`);
   }
 });
 
@@ -2183,6 +2186,11 @@ test("0.23: parseBotMarkdown 支持 skills frontmatter（flow/block/inherit）",
   const inherit = parseBotMarkdown("---\nskills: inherit\n---\nbody\n");
   assert.equal(inherit.skillsInherit, true);
   assert.equal(inherit.hasSkills, true);
+  const blockInherit = parseBotMarkdown("---\nskills:\n  - inherit\n---\nbody\n");
+  assert.equal(blockInherit.skillsInherit, true);
+  const toolsInherit = parseBotMarkdown("---\ntools:\n  - inherit\n---\nbody\n");
+  assert.equal(toolsInherit.toolsInherit, true);
+  assert.deepEqual(toolsInherit.tools, []);
 });
 
 test("0.23: prepareAgentBot 按当前会话能力过滤不可用工具/skill 并给出提示", () => {
@@ -2236,6 +2244,19 @@ test("0.23: prepareAgentBot 按当前会话能力过滤不可用工具/skill 并
     capabilities: { tools: ["read"], skills: ["root-skill"] },
   });
   assert.deepEqual(inheritCfg.skills, ["root-skill"], "skills: inherit 保留父会话选择，不写 !*");
+
+  writeFileSync(join(project, ".pi", "agents", "block-inherit-bot.md"), "---\ntools:\n  - inherit\nskills:\n  - inherit\n---\nBLOCK INHERIT\n");
+  const blockCfg = { tools: ["parent-tool"], skills: ["root-skill"], extensions: [], systemPromptAppend: "" };
+  prepareAgentBot(blockCfg, {
+    options: { agentBot: "block-inherit-bot" },
+    cwd: project,
+    projectCwd: project,
+    projectTrusted: true,
+    agentDir: AGENT_DIR,
+    capabilities: { tools: ["parent-tool"], skills: ["root-skill"] },
+  });
+  assert.deepEqual(blockCfg.tools, ["parent-tool"]);
+  assert.deepEqual(blockCfg.skills, ["root-skill"]);
 });
 
 test("0.23: gateProfile=balanced 允许 fixFlow 修改测试文件，strict 拒绝", async () => {
@@ -2376,4 +2397,49 @@ test("0.23: 保存脚本 research-synthesize 并行多视角并汇总", async ()
   assert.equal(result.angles.length, 2);
   assert.deepEqual(parallelCalls, [{ op: "research", keys: ["angle1", "angle2"] }]);
   assert.match(result.summary, /view:Synthesize/);
+});
+
+test("0.23.1: gateProfile=balanced 仍锁定控制文件（package.json）", async () => {
+  const dir = makeGitRepo({ "src/a.js": "export const a = 1;\n" });
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(dir, "src/a.js"), "export const a = 2;\n");
+      writeFileSync(join(dir, "package.json"), "{\"scripts\":{\"test\":\"exit 0\"}}\n");
+      return "changed impl + package.json";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "x", maxRounds: 1, mode: "full", gateProfile: "balanced" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.history.join("\n"), /测试控制文件被改动.*package\.json/);
+});
+
+test("0.23.1: 注释/字符串里提到 fixFlow( 不触发默认预算注入", () => {
+  const commented = { script: "// fixFlow(args)\nconst s = 'fixFlow(args)';\nreturn await agent('x', { timeoutMs: 1000 });", args: {} };
+  assert.equal(injectDefaultBudget(commented), undefined);
+  const real = { script: "// note \nreturn await featureFlow(args);", args: {} };
+  assert.deepEqual(injectDefaultBudget(real), DEFAULT_WORKFLOW_BUDGET);
+});
+
+test("0.23.1: 所有保存脚本通过引擎 preflight 静态校验", () => {
+  const dir = join(import.meta.dirname, "..", "..", "workflows");
+  const caps = {
+    models: ["deepseek/deepseek-flash:high"],
+    tools: ["read", "bash", "agent", "workflow_result"],
+    modelAliases: {},
+    knownModels: ["deepseek/deepseek-flash:high"],
+  };
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".js")).sort()) {
+    const source = readFileSync(join(dir, file), "utf8");
+    assert.doesNotThrow(() => preflight(source, caps), `${file} should pass engine preflight`);
+  }
 });

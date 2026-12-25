@@ -9,7 +9,7 @@ const botOpt = args.bot ? { agentBot: String(args.bot) } : {};
 const itemsRecord = Object.fromEntries(items.map((item, index) => [`item${index + 1}`, item]));
 
 phase("migrate");
-const results = await pipeline("migrate", itemsRecord, {
+const results = await pipeline("migrate", { ...itemsRecord }, {
   migrate: async (item) => {
     const change = await agent(
       `按以下指令迁移/修改对象，只改必要内容，完成后说明改了什么与风险：\n\n指令：${instruction}\n对象：${item}`,

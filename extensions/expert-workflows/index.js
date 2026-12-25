@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.23.0";
+export const WORKFLOW_VERSION = "0.23.1";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -166,10 +166,14 @@ export function parseBotMarkdown(text) {
         items.push(item[1].replace(/^["']|["']$/g, ""));
       }
     }
+    if (items.length === 1 && (items[0].toLowerCase() === "inherit" || items[0] === "*")) {
+      return { items: [], inherit: true };
+    }
     return { items, inherit: false };
   };
   let tools = [];
   let hasTools = false;
+  let toolsInherit = false;
   let skills = [];
   let hasSkills = false;
   let skillsInherit = false;
@@ -180,7 +184,9 @@ export function parseBotMarkdown(text) {
     const skillsMatch = /^(?:skills):\s*(.*)$/.exec(line);
     if (toolsMatch) {
       hasTools = true;
-      tools = parsedList("tools", lines, i, toolsMatch[1]).items;
+      const parsedTools = parsedList("tools", lines, i, toolsMatch[1]);
+      tools = parsedTools.items;
+      toolsInherit = parsedTools.inherit;
     } else if (skillsMatch) {
       hasSkills = true;
       const parsedSkills = parsedList("skills", lines, i, skillsMatch[1]);
@@ -188,7 +194,7 @@ export function parseBotMarkdown(text) {
       skillsInherit = parsedSkills.inherit;
     }
   }
-  return { body, tools, hasTools, skills, hasSkills, skillsInherit };
+  return { body, tools, hasTools, toolsInherit, skills, hasSkills, skillsInherit };
 }
 
 function botSearchDirs(context = {}) {
@@ -244,12 +250,12 @@ export function prepareAgentBot(configuration, context) {
         (available.length > 0 ? `available: ${available.join(", ")}` : "available: (none)"),
     );
   }
-  const { body, tools, hasTools, skills, hasSkills, skillsInherit } = parseBotMarkdown(readFileSync(file, "utf8"));
+  const { body, tools, hasTools, toolsInherit, skills, hasSkills, skillsInherit } = parseBotMarkdown(readFileSync(file, "utf8"));
   const notes = [];
   const capabilities = context.capabilities;
   // bot 声明的工具集是它的默认权限边界；调用方显式指定的工具/排除项优先。
   // 声明了 tools: 但解析为空 → fail-closed（不给工具），不能静默变成「全部工具」。
-  if (context.options.tools === undefined && context.options.excludeTools === undefined) {
+  if (context.options.tools === undefined && context.options.excludeTools === undefined && !toolsInherit) {
     if (tools.length > 0) {
       let selected = tools;
       if (Array.isArray(capabilities?.tools)) {
@@ -978,6 +984,42 @@ export const DEFAULT_NATIVE_BUDGET = {
 };
 
 /** 只对 fixFlow/featureFlow/nativePipelineFlow 的调用注入默认预算；调用方已传 budget 或非这三条流程→不动。 */
+/** 去掉 JS 注释与字符串/模板内容，避免源码文本里提到 fixFlow( 造成预算/resume 误判。 */
+function stripJsCommentsAndStrings(source) {
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < n && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < n && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < n) {
+        if (source[i] === "\\") { i += 2; continue; }
+        if (source[i] === quote) { i += 1; break; }
+        i += 1;
+      }
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 /** 读取 workflow 的真实脚本源码（inline script 或 scriptPath 相对 cwd 读文件）。 */
 function workflowSource(input, cwd = process.cwd()) {
   if (!input || typeof input !== "object") return "";
@@ -994,7 +1036,7 @@ function workflowSource(input, cwd = process.cwd()) {
 
 export function injectDefaultBudget(input, cwd) {
   if (!input || typeof input !== "object" || input.budget !== undefined) return undefined;
-  const script = workflowSource(input, cwd);
+  const script = stripJsCommentsAndStrings(workflowSource(input, cwd));
   if (/\bnativePipelineFlow\s*\(/.test(script)) {
     input.budget = structuredClone(DEFAULT_NATIVE_BUDGET);
     return input.budget;
@@ -1243,7 +1285,7 @@ function guardedFlowResult(flowName, input, line) {
 /** 恢复保护：tool_call 钩子把当前 IMPLEMENTATION 写进 args.__implementation；resume 回放旧 args 时源码版本变了直接拒绝。 */
 export function stampResumeGuard(input, cwd) {
   if (!input || typeof input !== "object") return;
-  const source = workflowSource(input, cwd);
+  const source = stripJsCommentsAndStrings(workflowSource(input, cwd));
   const hasScriptPath = typeof input.scriptPath === "string" && input.scriptPath.trim() !== "";
   const touchesFixedFlow = /\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(source);
   if (!touchesFixedFlow && !hasScriptPath) return;
@@ -1502,7 +1544,7 @@ export const fixFlow = {
       const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
       const gateProfile = input.gateProfile ?? defaults.gateProfile ?? "strict";
       if (gateProfile === "balanced") {
-        history.push("warn: gateProfile=balanced（fixFlow 允许改测试/控制文件，仅限受信项目显式配置；revert-red 仍会尝试验证）");
+        history.push("warn: gateProfile=balanced（fixFlow 允许改测试文件，仍锁定控制文件；仅限受信项目显式配置；revert-red 仍运行）");
       }
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
@@ -1623,7 +1665,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: gateProfile !== "balanced", configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: true, configBaseline, gateTimeoutMs: 600000, revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1810,7 +1852,7 @@ export const fixFlow = {
         );
 
         collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: gateProfile !== "balanced", configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: gateProfile !== "balanced", lockControl: true, configBaseline, gateTimeoutMs: 600000, revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -2222,7 +2264,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         );
 
         collectNeedsHuman(lastVerify?.needsHuman, "verify");
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode, gateStats: shellStats });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: 600000, revertRedMode, gateStats: shellStats });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,

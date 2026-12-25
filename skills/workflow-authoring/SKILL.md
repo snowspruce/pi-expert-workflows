@@ -34,12 +34,13 @@ description: 为不在 fixFlow / featureFlow / nativePipelineFlow 固定模板�
 - 脚本是 async 函数体：支持顶层 `await` 和 `return`；**不支持 `import`/`export`**（不要写 `export const meta`）。
 - 无 fs / 网络 / 子进程 / timers / `Date` / `Math.random` / `process`；时间戳或种子放 `args` 传入。文件读写、搜索、执行命令交给 agent；确定性校验可用宿主 `shell(command, { timeoutMs })`（返回 `{ exitCode, stdout, stderr }`，非零退出是结果，启动失败/超时抛 `SHELL_FAILED`）。
 - 可用全局：`agent(prompt, options)`、`agent.create({ name })`、`parallel(opName, tasksRecord)`、`pipeline(opName, itemsRecord, stagesRecord)`、`prompt("...{value}", { value })`、`withWorktree(name, cb)`、`shell`、`checkpoint`、`phase(name)`、`log(msg)`、`args`、注册函数。
-- `parallel` / `pipeline` 的 key 决定重放身份，必须是稳定字符串；不要用 `Promise.all(items.map(...))` 直接 fan-out（引擎会因无法证明稳定 call-site 身份拒绝）。
+- `parallel` / `pipeline` 的 key 决定重放身份，必须是稳定字符串；不要用 `Promise.all(items.map(...))` 直接 fan-out（引擎会因无法证明稳定 call-site 身份拒绝）。静态校验要求 items/tasks/stages 实参是对象字面量：动态构造的 record 要写成 `{ ...itemsRecord }`（SpreadElement 会跳过静态检查、运行时仍按 record 校验）。
   - 示例：
     ```js
+    const itemsRecord = Object.fromEntries(items.map((item, i) => [`item${i + 1}`, item]));
     const audit = await pipeline(
       "audit",
-      Object.fromEntries(items.map((item, i) => [`item${i + 1}`, item])),
+      { ...itemsRecord },
       { audit: (item) => agent(`审查：${item}`, { label: "Audit", timeoutMs: 300000 }) },
     );
     ```

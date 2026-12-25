@@ -9,7 +9,7 @@ const botOpt = args.bot ? { agentBot: String(args.bot) } : {};
 const itemsRecord = Object.fromEntries(items.map((item, index) => [`item${index + 1}`, item]));
 
 phase("audit");
-const audited = await pipeline("audit", itemsRecord, {
+const audited = await pipeline("audit", { ...itemsRecord }, {
   audit: (item) =>
     agent(
       `只读审查以下对象，不要修改任何文件。报告事实、风险与证据位置（路径:行号），不要猜测：\n\n对象：${item}\n\n问题：${question}`,
