@@ -340,7 +340,9 @@ async function runAttempt(caseDef) {
     const toolStats = scanAgentToolStats(runDir);
     const ok = result?.ok ?? null;
     // 负例（expectOk=false）必须是真的被门禁/结构性阻塞拦住，而不是崩溃/超时/审批失败导致的 ok=false
-    const gateFailed = (result?.gate?.exitCode ?? 0) !== 0;
+    // exitCode -1 是 shell 桥超时/启动失败的归一值，不算真实门禁失败
+    const gateCode = result?.gate?.exitCode;
+    const gateFailed = typeof gateCode === "number" && gateCode > 0;
     const crashed = (result?.history ?? []).some((line) => /^error:/.test(String(line)));
     const blockedEscalation = (result?.history ?? []).some((line) => /^blocked:/.test(String(line)));
     const verdict = caseDef.expectOk ? ok === true : ok === false && !crashed && (gateFailed || blockedEscalation);
@@ -434,6 +436,7 @@ function summarize(cases) {
     avgShellCalls: checkAvg("shellCalls"),
     avgShellMs: checkAvg("shellMs"),
     avgVerifyRuns: checkAvg("verifyRuns"),
+    avgGateRuns: checkAvg("gateRuns"),
     avgAgentToolCalls: Math.round(avg("agentToolCalls")),
     avgAgentBashCalls: Math.round(avg("agentBashCalls")),
     avgAgentBashDuplicate: Math.round(avg("agentBashDuplicate")),
