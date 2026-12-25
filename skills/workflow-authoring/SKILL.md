@@ -16,7 +16,10 @@ description: 为不在 fixFlow / featureFlow / nativePipelineFlow 固定模板�
 
 - `workflow_catalog({})` 看已注册函数与模型别名；需要某个函数细节时 `workflow_catalog({ name })`。
 - 可用 bot：主会话查看 `~/.pi/agent/agents/`（及已信任项目的 `.pi/agents/`）的 `.md` 文件；frontmatter 的 `description` / `tools` 决定能力。脚本里用 `agentBot: "<name>"` 绑定；不传 `agentBot` 则用引擎默认临时子 agent。未知 bot 会报错并列出可用名单。
-- 常用 canonical bots（仓库 `agents/`，安装时复制到 `~/.pi/agent/agents/`）：`troubleshooter`（诊断）、`fullstack-engineer`（实现）、`qa`（验证）、`code-reviewer`（审查）、`researcher`（调研）、`ui-operator`（UI）、`native-*`（pi-eink 原生）。`schema-guardian` 不在仓库内，是用户本地 suhehui/PostgreSQL 专用 bot，其他项目/CI 不要引用。
+- 常用 canonical bots：
+- 全局 `~/.pi/agent/agents/`（通用 6 个）：`troubleshooter`（诊断）、`fullstack-engineer`（实现）、`qa`（验证）、`code-reviewer`（审查）、`researcher`（调研）、`ui-operator`（UI）
+- 项目级（仅已信任项目）：pi-eink `.pi/agents/native-*`（原生客户端 5 个）；suhehui `.pi/agents/schema-guardian`（PostgreSQL/DDL 审查）
+- 其他项目/CI 不要引用项目专用 bots；需要时 `ls <repo>/.pi/agents` 确认。
 - 明确 **args** 与 **budget**：动态 workflow 不会自动注入默认预算（只有固定三条会），调用 `workflow` 时显式传 `budget`（`tokens/costUsd/durationMs/agentLaunches` 的 `soft/hard`）。
 
 ## 能力协商（避免环境差异导致任务被削弱）
