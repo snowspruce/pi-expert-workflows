@@ -69,7 +69,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.12.0`，形如 `0.12.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.13.0`，形如 `0.13.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）

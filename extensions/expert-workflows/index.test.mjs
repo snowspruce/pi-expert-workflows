@@ -68,16 +68,19 @@ test("agentBot 钩子注入 bot 正文并限制工具集", () => {
   });
   assert.match(configuration.systemPromptAppend, /代码审查员/);
   assert.deepEqual(configuration.tools, ["!*", "read", "grep", "find", "bash"]);
+  // 默认不加载全局 skills 目录（167 个 skill 描述会撑爆小模型 prompt）
+  assert.deepEqual(configuration.skills, ["!*"]);
 });
 
-test("调用方显式传 tools 时 bot 工具集不覆盖", () => {
+test("调用方显式传 tools 时 bot 工具集不覆盖；显式传 skills 时也不覆盖", () => {
   const configuration = { tools: ["read", "bash"], skills: [], extensions: [], systemPromptAppend: "" };
   prepareAgentBot(configuration, {
-    options: { agentBot: "qa", tools: ["read", "bash", "grep"] },
+    options: { agentBot: "qa", tools: ["read", "bash", "grep"], skills: ["my-skill"] },
     cwd: "/tmp",
     agentDir: AGENT_DIR,
   });
   assert.deepEqual(configuration.tools, ["read", "bash"]);
+  assert.deepEqual(configuration.skills, []);
   assert.match(configuration.systemPromptAppend, /QA/);
 });
 

@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.12.0";
+export const WORKFLOW_VERSION = "0.13.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -207,6 +207,12 @@ export function prepareAgentBot(configuration, context) {
   if (context.options.tools === undefined && context.options.excludeTools === undefined) {
     if (tools.length > 0) configuration.tools = ["!*", ...tools];
     else if (hasTools) configuration.tools = ["!*"];
+  }
+  // 子 agent 默认不加载全局 skills 目录（Pi 会把每个 skill 的 name/description/location 全量注入
+  // system prompt，实测 167 个 skill = 65,571 字符 / 约 87% 的 system prompt）；bot 本身已有角色说明。
+  // 需要某个 skill 时由调用方显式传 skills 选择器覆盖。
+  if (context.options.skills === undefined) {
+    configuration.skills = ["!*"];
   }
 }
 
