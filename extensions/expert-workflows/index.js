@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.15.0";
+export const WORKFLOW_VERSION = "0.16.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -833,7 +833,9 @@ const reviewPromptRules = `要求：
 2. 检查正确性、边界条件、异常路径、测试是否覆盖。
 3. blockers 每条必须以 \`相对路径:行号\` 开头（例：src/cache.js:12 说明），文件必须真实存在；
    门禁会机器核对路径，写不出路径或文件不存在的 blocker 会被判为无效并要求重审。
-4. pass=true 仅当没有 blocker。`;
+4. pass=true 仅当没有 blocker。
+5. 只审查本次 diff 和验证证据；禁止重复运行宿主 verifyCommand、全量测试或全量渲染。
+   需要复现时只跑最小定向命令，总 bash 调用尽量 ≤8 条。`;
 
 const reviewerInstructions = (cwd, task, change, extra) => `你是审查节点，工作目录：${cwd}
 
@@ -1671,8 +1673,9 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 要求：
 1. 定位需求会碰到的模块与文件（路径 + 行号），说明现有实现模式与契约（函数签名 / 接口 / 数据结构）。
 2. 找出项目现有的约定与边界（代码风格、错误处理、状态管理方式）。
-3. 找出可运行的测试入口与命令。
-4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。`;
+3. 找出可运行的测试入口与命令，区分最小定向命令与宿主全量验收命令。
+4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。
+5. 检索范围限定在相关模块/文件；禁止全仓逐文件扫描或重复 grep，先读已有决策/计划/差异文件。`;
         const researchOptions = {
           label: "Research",
           agentBot: "researcher",
@@ -1746,7 +1749,9 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 要求：
 1. 在现有代码结构与约定内实现需求，复用已有模式，不做无关重构。
 2. 只改必要文件；需要新增或更新测试时一并补上（测试要能真正覆盖新行为，revert-red 门禁会回退实现验证测试是否有效）。
-3. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
+3. 迭代阶段只跑最小定向测试/构建；禁止在实现阶段反复运行全量测试、全量渲染或宿主 verifyCommand（需求文本里的全量验收由宿主/QA 统一执行一次）。
+4. 合并重复 shell 命令，不做无关的大规模批处理；遇到缺盘/缺素材等环境限制立即记录风险并走最简可验证路径，不要长时间硬扛 workaround。
+5. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
               {
                 cwd,
                 task: input.task,
@@ -1773,9 +1778,10 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 {tests}{gateHint}
 
 要求：
-1. 运行与本次改动最相关的测试 / 类型检查 / lint，贴出实际命令与关键输出。
+1. 宿主会在你之后独立执行 verifyCommand；不要重复运行 verifyCommand、全量测试或全量渲染。只运行与改动最相关的定向测试 / 类型检查 / lint 或最小复现，贴出实际命令与关键输出；同一命令不要重复跑。
 2. 只有相关检查全部通过、且新功能确实实现时，才 passed=true。
-3. failures 每条写清「命令 + 失败要点」，最多 5 条。`,
+3. failures 每条写清「命令 + 失败要点」，最多 5 条。
+4. 总 shell 调用尽量 ≤8 条；若已有宿主/上轮验证证据可直接引用，不要重复造证据。`,
             {
               cwd,
               task: input.task,

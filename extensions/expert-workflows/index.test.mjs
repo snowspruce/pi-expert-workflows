@@ -254,6 +254,26 @@ test("featureFlow：调研 → 实现 → 验证 → 审查 → UI，一次通�
   assert.equal(result.ui.pass, true);
 });
 
+test("featureFlow：节点提示词禁止重复全量验证并分离宿主验收", async () => {
+  const { ctx, calls, engineer } = fakeContext([
+    { bot: "researcher", value: { summary: "现状", relevantFiles: ["x.js:1"], testCommands: ["node --test x.test.js"] } },
+    { bot: "qa", value: verifyPass },
+    { bot: "code-reviewer", value: reviewPass },
+  ]);
+  const result = await featureFlow.run({ task: "新增导出功能", verifyCommand: "bash scripts/check.sh --full", maxRounds: 1 }, ctx);
+  assert.equal(result.ok, true);
+  const research = calls.find((c) => c.options.agentBot === "researcher");
+  const qa = calls.find((c) => c.options.agentBot === "qa");
+  const review = calls.find((c) => c.options.agentBot === "code-reviewer");
+  assert.match(research.text, /禁止全仓逐文件扫描/);
+  assert.match(engineer.sends[0], /禁止在实现阶段反复运行全量测试/);
+  assert.match(engineer.sends[0], /宿主\/QA 统一执行一次/);
+  assert.match(qa.text, /不要重复运行 verifyCommand/);
+  assert.match(qa.text, /总 shell 调用尽量 ≤8 条/);
+  assert.match(review.text, /禁止重复运行宿主 verifyCommand/);
+  assert.match(review.text, /总 bash 调用尽量 ≤8 条/);
+});
+
 test("featureFlow：UI 不通过触发回退，耗尽后 ok=false", async () => {
   const research = { summary: "现状", relevantFiles: ["x.js:1"], testCommands: [] };
   const { ctx, engineer } = fakeContext([
