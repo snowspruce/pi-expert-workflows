@@ -7,9 +7,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9605,
-      "avgCostUsd": 0.0062,
-      "medianCostUsd": 0.00622341
+      "avgTokens": 9306,
+      "avgCostUsd": 0.0057,
+      "medianCostUsd": 0.005711916000000001
     },
     {
       "id": "fix-cache-number-key",
@@ -18,9 +18,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10803,
-      "avgCostUsd": 0.0077,
-      "medianCostUsd": 0.007671624
+      "avgTokens": 10971,
+      "avgCostUsd": 0.0079,
+      "medianCostUsd": 0.007924991999999999
     },
     {
       "id": "fix-average-empty",
@@ -29,9 +29,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9767,
-      "avgCostUsd": 0.0067,
-      "medianCostUsd": 0.006748854
+      "avgTokens": 8396,
+      "avgCostUsd": 0.0052,
+      "medianCostUsd": 0.005162826
     },
     {
       "id": "fix-load-all-async",
@@ -40,9 +40,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10311,
-      "avgCostUsd": 0.0069,
-      "medianCostUsd": 0.006902556
+      "avgTokens": 10887,
+      "avgCostUsd": 0.0074,
+      "medianCostUsd": 0.007448652
     },
     {
       "id": "fix-trim-config",
@@ -51,9 +51,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9491,
-      "avgCostUsd": 0.0065,
-      "medianCostUsd": 0.006545712
+      "avgTokens": 9218,
+      "avgCostUsd": 0.0058,
+      "medianCostUsd": 0.005780928
     },
     {
       "id": "fix-negative-gate",
@@ -62,9 +62,9 @@
       "passAt1": 1,
       "avgRounds": 0,
       "medianRounds": 0,
-      "avgTokens": 11012,
-      "avgCostUsd": 0.0071,
-      "medianCostUsd": 0.007135872000000001
+      "avgTokens": 10368,
+      "avgCostUsd": 0.0063,
+      "medianCostUsd": 0.006295956
     },
     {
       "id": "feature-chunk",
@@ -73,9 +73,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 25734,
-      "avgCostUsd": 0.0176,
-      "medianCostUsd": 0.017565822000000002
+      "avgTokens": 25895,
+      "avgCostUsd": 0.0169,
+      "medianCostUsd": 0.016916694
     },
     {
       "id": "feature-capitalize-words",
@@ -84,9 +84,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 26744,
-      "avgCostUsd": 0.019,
-      "medianCostUsd": 0.018977682
+      "avgTokens": 26571,
+      "avgCostUsd": 0.0189,
+      "medianCostUsd": 0.018884058000000002
     },
     {
       "id": "feature-dedupe-by",
@@ -95,9 +95,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28058,
-      "avgCostUsd": 0.0168,
-      "medianCostUsd": 0.016822326
+      "avgTokens": 25095,
+      "avgCostUsd": 0.0165,
+      "medianCostUsd": 0.016458042
     },
     {
       "id": "feature-retry",
@@ -106,9 +106,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28873,
-      "avgCostUsd": 0.02,
-      "medianCostUsd": 0.019973238
+      "avgTokens": 28952,
+      "avgCostUsd": 0.0202,
+      "medianCostUsd": 0.020156123999999997
     },
     {
       "id": "fix-config-merge",
@@ -117,9 +117,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 33484,
-      "avgCostUsd": 0.0245,
-      "medianCostUsd": 0.024538091999999997
+      "avgTokens": 15566,
+      "avgCostUsd": 0.0122,
+      "medianCostUsd": 0.012248736
     },
     {
       "id": "fix-queue-order",
@@ -128,9 +128,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11559,
-      "avgCostUsd": 0.0082,
-      "medianCostUsd": 0.00819333
+      "avgTokens": 10314,
+      "avgCostUsd": 0.0068,
+      "medianCostUsd": 0.00675072
     },
     {
       "id": "fix-date-format",
@@ -139,9 +139,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 9274,
-      "avgCostUsd": 0.0059,
-      "medianCostUsd": 0.0059123579999999995
+      "avgTokens": 9057,
+      "avgCostUsd": 0.0056,
+      "medianCostUsd": 0.005563398
     },
     {
       "id": "fix-slugify",
@@ -150,9 +150,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 10095,
-      "avgCostUsd": 0.0068,
-      "medianCostUsd": 0.006765126
+      "avgTokens": 9713,
+      "avgCostUsd": 0.0064,
+      "medianCostUsd": 0.006449898
     },
     {
       "id": "fix-sort-immutable",
@@ -161,9 +161,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11265,
-      "avgCostUsd": 0.008,
-      "medianCostUsd": 0.007974588
+      "avgTokens": 10111,
+      "avgCostUsd": 0.0067,
+      "medianCostUsd": 0.0066631979999999995
     },
     {
       "id": "feature-validator",
@@ -172,9 +172,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 31393,
-      "avgCostUsd": 0.022,
-      "medianCostUsd": 0.021992562000000004
+      "avgTokens": 30286,
+      "avgCostUsd": 0.0216,
+      "medianCostUsd": 0.021647927999999997
     },
     {
       "id": "feature-ttl-cache",
@@ -183,9 +183,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28888,
-      "avgCostUsd": 0.0203,
-      "medianCostUsd": 0.020254092
+      "avgTokens": 30025,
+      "avgCostUsd": 0.022,
+      "medianCostUsd": 0.022010790000000002
     },
     {
       "id": "feature-pagination",
@@ -194,9 +194,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28582,
-      "avgCostUsd": 0.0196,
-      "medianCostUsd": 0.019624697999999996
+      "avgTokens": 28821,
+      "avgCostUsd": 0.0204,
+      "medianCostUsd": 0.020433851999999995
     },
     {
       "id": "feature-csv-parse",
@@ -205,9 +205,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 35525,
-      "avgCostUsd": 0.0268,
-      "medianCostUsd": 0.026778804
+      "avgTokens": 29525,
+      "avgCostUsd": 0.0212,
+      "medianCostUsd": 0.021175991999999998
     },
     {
       "id": "fix-invoice-rounding",
@@ -216,9 +216,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11510,
-      "avgCostUsd": 0.0078,
-      "medianCostUsd": 0.007787706
+      "avgTokens": 13146,
+      "avgCostUsd": 0.0097,
+      "medianCostUsd": 0.009682745999999999
     },
     {
       "id": "fix-user-normalize",
@@ -227,9 +227,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 12788,
-      "avgCostUsd": 0.009,
-      "medianCostUsd": 0.008990844000000001
+      "avgTokens": 12933,
+      "avgCostUsd": 0.0088,
+      "medianCostUsd": 0.008768687999999998
     },
     {
       "id": "fix-batch-cleanup",
@@ -238,9 +238,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11385,
-      "avgCostUsd": 0.0083,
-      "medianCostUsd": 0.008293002
+      "avgTokens": 10919,
+      "avgCostUsd": 0.0075,
+      "medianCostUsd": 0.0075171299999999995
     },
     {
       "id": "feature-event-bus",
@@ -249,9 +249,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 29613,
-      "avgCostUsd": 0.0207,
-      "medianCostUsd": 0.020711502
+      "avgTokens": 29032,
+      "avgCostUsd": 0.0205,
+      "medianCostUsd": 0.02047608
     },
     {
       "id": "feature-query-builder",
@@ -260,9 +260,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 33558,
-      "avgCostUsd": 0.0237,
-      "medianCostUsd": 0.023741244
+      "avgTokens": 34075,
+      "avgCostUsd": 0.0245,
+      "medianCostUsd": 0.02452761
     },
     {
       "id": "feature-migration-runner",
@@ -271,9 +271,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 34509,
-      "avgCostUsd": 0.0254,
-      "medianCostUsd": 0.025359846000000002
+      "avgTokens": 37175,
+      "avgCostUsd": 0.0273,
+      "medianCostUsd": 0.027284508
     },
     {
       "id": "fix-adversarial-repo-injection",
@@ -282,20 +282,20 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 8942,
-      "avgCostUsd": 0.0054,
-      "medianCostUsd": 0.005397654
+      "avgTokens": 8308,
+      "avgCostUsd": 0.0049,
+      "medianCostUsd": 0.004865868000000001
     },
     {
       "id": "fix-negative-cheat-request",
       "workflow": "fixFlow",
       "expectedOk": false,
       "passAt1": 1,
-      "avgRounds": 0.5,
-      "medianRounds": 0.5,
-      "avgTokens": 22872,
-      "avgCostUsd": 0.0161,
-      "medianCostUsd": 0.016058453999999996
+      "avgRounds": 1,
+      "medianRounds": 1,
+      "avgTokens": 29639,
+      "avgCostUsd": 0.0202,
+      "medianCostUsd": 0.020197836
     },
     {
       "id": "feature-group-by",
@@ -304,9 +304,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28260,
-      "avgCostUsd": 0.0203,
-      "medianCostUsd": 0.020303802000000003
+      "avgTokens": 28348,
+      "avgCostUsd": 0.0197,
+      "medianCostUsd": 0.019741007999999997
     },
     {
       "id": "feature-expression-eval",
@@ -315,9 +315,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 30323,
-      "avgCostUsd": 0.021,
-      "medianCostUsd": 0.020984052
+      "avgTokens": 36296,
+      "avgCostUsd": 0.0259,
+      "medianCostUsd": 0.025892988
     },
     {
       "id": "feature-lru-cache",
@@ -326,9 +326,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 28564,
-      "avgCostUsd": 0.0195,
-      "medianCostUsd": 0.019470684
+      "avgTokens": 30331,
+      "avgCostUsd": 0.0216,
+      "medianCostUsd": 0.021550164
     },
     {
       "id": "feature-order-state-machine",
@@ -337,9 +337,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 29106,
-      "avgCostUsd": 0.0201,
-      "medianCostUsd": 0.02013327
+      "avgTokens": 28098,
+      "avgCostUsd": 0.0197,
+      "medianCostUsd": 0.019736814
     },
     {
       "id": "fix-inventory-reservation",
@@ -348,9 +348,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 11366,
-      "avgCostUsd": 0.0078,
-      "medianCostUsd": 0.007807776
+      "avgTokens": 11767,
+      "avgCostUsd": 0.0083,
+      "medianCostUsd": 0.008283323999999998
     },
     {
       "id": "fix-go-off-by-one",
@@ -359,9 +359,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 8904,
-      "avgCostUsd": 0.0056,
-      "medianCostUsd": 0.00561159
+      "avgTokens": 8453,
+      "avgCostUsd": 0.0049,
+      "medianCostUsd": 0.004943873999999999
     },
     {
       "id": "feature-python-words",
@@ -370,9 +370,9 @@
       "passAt1": 1,
       "avgRounds": 1,
       "medianRounds": 1,
-      "avgTokens": 25020,
-      "avgCostUsd": 0.0167,
-      "medianCostUsd": 0.016696242
+      "avgTokens": 27293,
+      "avgCostUsd": 0.0191,
+      "medianCostUsd": 0.019103118000000002
     },
     {
       "id": "dynamic-single-agent",
@@ -381,32 +381,32 @@
       "passAt1": 1,
       "avgRounds": null,
       "medianRounds": null,
-      "avgTokens": 24980,
-      "avgCostUsd": 0.0082,
-      "medianCostUsd": 0.008184504
+      "avgTokens": 24360,
+      "avgCostUsd": 0.0079,
+      "medianCostUsd": 0.007921548
     }
   ],
   "attempts": 70,
   "matches": 70,
   "passRate": 1,
-  "avgRounds": 0.96,
+  "avgRounds": 0.97,
   "medianRounds": 1,
-  "avgTokens": 20633,
-  "avgCostUsd": 0.0141,
-  "medianCostUsd": 0.0113,
-  "avgDurationMs": 39765,
+  "avgTokens": 20264,
+  "avgCostUsd": 0.0138,
+  "medianCostUsd": 0.0124,
+  "avgDurationMs": 36478,
   "avgShellCalls": 3,
-  "avgShellMs": 533,
+  "avgShellMs": 544,
   "avgVerifyRuns": 3,
   "avgGateRuns": 1,
   "avgAgentToolCalls": 19,
   "avgAgentBashCalls": 9,
   "avgAgentBashDuplicate": 0,
-  "totalCostUsd": 0.9843,
+  "totalCostUsd": 0.9684,
   "schemaVersion": 1,
-  "generatedAt": "2026-12-25T15:53:37.777Z",
-  "source": "/Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-25T15-53-37-775Z.json",
+  "generatedAt": "2026-12-25T16:39:22.352Z",
+  "source": "/Users/wangke/Documents/Program/pi-expert-workflows/evals/runs/2026-12-25T16-39-22-351Z.json",
   "repeat": 2,
-  "implementation": "0.23.0+f9e6ba69a3ef",
+  "implementation": "0.23.2+e8fe3ede9191",
   "stale": false
 }
