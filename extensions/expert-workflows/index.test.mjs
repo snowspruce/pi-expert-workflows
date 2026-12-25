@@ -1669,3 +1669,112 @@ test("M7: nativePipelineFlow schema 接受 taskIds 并按它过滤 dryRun 计划
   assert.match(result.plan[0], /B-OPENAPI-CI/);
   assert.equal(nativePipelineFlow.input.properties.taskIds.type, "array");
 });
+
+// ---------------------------------------------------------------------------
+// 0.17.0 shell 观测 + revert-red 去冗余
+// ---------------------------------------------------------------------------
+
+test("0.17: checks 记录 shell 调用统计；verifyCommand 默认跑 3 次（gate + sanity + revert）", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "fixed";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell: realShellIn(dir), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.checks.revertRed, "red-ok");
+  assert.equal(result.checks.shellCalls, 3);
+  assert.equal(result.checks.verifyRuns, 3);
+  assert.ok(result.checks.shellMs >= 0);
+  assert.ok(typeof result.gate.durationMs === "number");
+});
+
+test("0.17: revertRed=off 只跑 1 次门禁；auto 对慢门禁自动跳过；on 强制跑 revert-red", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const mk = () => {
+    const engineer = {
+      send: async () => {
+        writeFileSync(join(dir, "src/a.js"), FIXED);
+        return "fixed";
+      },
+    };
+    const agent = async (text, options) => {
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => engineer;
+    return agent;
+  };
+  const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+
+  const off = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, revertRed: "off" },
+    { agent: mk(), prompt: fakePrompt, shell: shellOk, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(off.ok, true);
+  assert.match(off.checks.revertRed, /^skipped: revertRed=off/);
+  assert.equal(off.checks.shellCalls, 1);
+  assert.equal(off.checks.verifyRuns, 1);
+  assert.match(off.history.join("\n"), /revert-red 未生效/);
+
+  const prev = process.env.PI_WORKFLOW_HEAVY_GATE_MS;
+  process.env.PI_WORKFLOW_HEAVY_GATE_MS = "5";
+  try {
+    const slowShell = async (cmd) => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return { exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" };
+    };
+    const auto = await fixFlow.run(
+      { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, revertRed: "auto" },
+      { agent: mk(), prompt: fakePrompt, shell: slowShell, phase: () => {}, log: () => {}, run: { cwd: dir } },
+    );
+    assert.equal(auto.ok, true);
+    assert.match(auto.checks.revertRed, /^skipped: verifyCommand 耗时 .*自动跳过 revert-red/);
+    assert.equal(auto.checks.shellCalls, 1);
+
+    const on = await fixFlow.run(
+      { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, revertRed: "on" },
+      { agent: mk(), prompt: fakePrompt, shell: slowShell, phase: () => {}, log: () => {}, run: { cwd: dir } },
+    );
+    assert.equal(on.ok, true);
+    assert.equal(on.checks.revertRed, "red-ok");
+    assert.equal(on.checks.shellCalls, 3);
+  } finally {
+    if (prev === undefined) delete process.env.PI_WORKFLOW_HEAVY_GATE_MS;
+    else process.env.PI_WORKFLOW_HEAVY_GATE_MS = prev;
+  }
+});
+
+test("0.17: readProjectDefaults 读取 revertRed，过滤非法值", () => {
+  assert.equal(readProjectDefaults(projectDir({ revertRed: "off" }), { trusted: true }).revertRed, "off");
+  assert.equal(readProjectDefaults(projectDir({ revertRed: "maybe" }), { trusted: true }).revertRed, undefined);
+});
+
+test("0.17: nativePipelineFlow 记录 shell 调用统计与单任务 gateMs", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n" });
+  const agent = async (text, options) => {
+    if (options.agentBot === "qa") return { passed: true, summary: "ok", failures: [] };
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => ({ send: async () => "done" });
+  const result = await nativePipelineFlow.run(
+    { task: "custom task", workstream: "I1", maxRounds: 1, verifyCommand: "npm test" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.shellCalls, 1);
+  assert.equal(result.verifyRuns, 1);
+  assert.ok(result.shellMs >= 0);
+  assert.equal(typeof result.results[0].gateMs, "number");
+});

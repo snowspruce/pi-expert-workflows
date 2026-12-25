@@ -319,6 +319,10 @@ function summarize(cases) {
   const totalCost = attempts.reduce((total, a) => total + (a.costUsd ?? 0), 0);
   const medianCost = median(done.map((a) => a.costUsd));
   const medianRounds = median(done.map((a) => a.rounds));
+  const checkAvg = (key) => {
+    const values = done.map((a) => a.checks?.[key]).filter((v) => typeof v === "number");
+    return values.length ? Math.round(values.reduce((x, y) => x + y, 0) / values.length) : 0;
+  };
   return {
     cases: cases.length,
     attempts: attempts.length,
@@ -330,6 +334,9 @@ function summarize(cases) {
     avgCostUsd: Number(avg("costUsd").toFixed(4)),
     medianCostUsd: medianCost === null ? null : Number(medianCost.toFixed(4)),
     avgDurationMs: Math.round(avg("durationMs")),
+    avgShellCalls: checkAvg("shellCalls"),
+    avgShellMs: checkAvg("shellMs"),
+    avgVerifyRuns: checkAvg("verifyRuns"),
     totalCostUsd: Number(totalCost.toFixed(4)),
   };
 }

@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.16.0";
+export const WORKFLOW_VERSION = "0.17.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -124,6 +124,7 @@ export function readProjectDefaults(cwd, options = {}) {
   if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
   if (["never", "pre-fix", "final", "both"].includes(raw.approval)) defaults.approval = raw.approval;
   if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 7200000) defaults.timeoutMs = raw.timeoutMs;
+  if (["auto", "on", "off"].includes(raw.revertRed)) defaults.revertRed = raw.revertRed;
   if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
     const models = {};
     for (const key of ["diagnose", "research", "engineer", "verify", "review", "ui"]) {
@@ -442,6 +443,27 @@ export function diffBaseline(cwd, baseline) {
 }
 
 const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+/** 记录宿主 shell 调用次数与耗时（verifyCommand / revert-red 的冗余观测）。 */
+function createShellTracker(rawShell) {
+  const stats = { calls: 0, ms: 0 };
+  const shell = async (command, options) => {
+    const started = Date.now();
+    stats.calls += 1;
+    try {
+      return await rawShell(command, options);
+    } finally {
+      stats.ms += Math.max(0, Date.now() - started);
+    }
+  };
+  return { shell, stats };
+}
+
+/** auto 模式下 verifyCommand 单次超过该耗时（默认 120s，可用 PI_WORKFLOW_HEAVY_GATE_MS 覆盖）就跳过 revert-red。 */
+const heavyGateMs = () => {
+  const raw = Number(process.env.PI_WORKFLOW_HEAVY_GATE_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 120000;
+};
+
 
 async function runVerifyIn(shell, dir, verifyCommand, timeoutMs = 600000) {
   let result;
@@ -661,6 +683,7 @@ const gateSchema = objectSchema(
     command: { type: "string" },
     exitCode: { type: "integer" },
     output: { type: "string" },
+    durationMs: { type: "integer" },
   },
   ["command", "exitCode", "output"],
 );
@@ -672,6 +695,9 @@ const checksSchema = objectSchema(
     controlFilesTouched: strings,
     revertRed: { type: "string" },
     reviewPaths: { type: "string" },
+    shellCalls: { type: "integer" },
+    shellMs: { type: "integer" },
+    verifyRuns: { type: "integer" },
   },
   [],
 );
@@ -710,6 +736,7 @@ const failureBlock = (feedback) =>
   feedback ? `\n\n上一轮失败反馈（必须逐条处理）：\n${feedback}` : "";
 
 async function runGate(shell, command, timeoutMs = 600000) {
+  const startedAt = Date.now();
   let result;
   try {
     result = await shell(command, { timeoutMs });
@@ -719,6 +746,7 @@ async function runGate(shell, command, timeoutMs = 600000) {
       command,
       exitCode: -1,
       output: clip(`shell 执行失败或超时：${String(error?.message ?? error)}`, 3000),
+      durationMs: Math.max(0, Date.now() - startedAt),
     };
   }
   const raw = result.exitCode;
@@ -729,11 +757,11 @@ async function runGate(shell, command, timeoutMs = 600000) {
     3000,
   );
   // exitCode 可能是 null（信号杀死）：归一成 -1，避免 outputSchema 校验失败整条 run 丢诊断
-  return { command, exitCode: typeof raw === "number" ? raw : -1, output };
+  return { command, exitCode: typeof raw === "number" ? raw : -1, output, durationMs: Math.max(0, Date.now() - startedAt) };
 }
 
 /** 机器核对：测试文件锁定 + 控制文件锁定 + 确定性门禁 + revert-red。 */
-async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline, gateTimeoutMs = 600000 }) {
+async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline, gateTimeoutMs = 600000, revertRedMode = "auto" }) {
   const failures = [];
   const warnings = [];
   let gate;
@@ -769,6 +797,10 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     if (gate.exitCode !== 0) {
       failures.push(`确定性门禁 \`${verifyCommand}\` 退出码 ${gate.exitCode}`);
       revertRed = "skipped: 门禁未通过，无需 revert-red";
+    } else if (revertRedMode === "off") {
+      revertRed = "skipped: revertRed=off（配置关闭）";
+    } else if (revertRedMode === "auto" && (gate.durationMs ?? 0) >= heavyGateMs()) {
+      revertRed = `skipped: verifyCommand 耗时 ${((gate.durationMs ?? 0) / 1000).toFixed(1)}s ≥ ${(heavyGateMs() / 1000).toFixed(0)}s，自动跳过 revert-red（设 revertRed:"on" 可强制）`;
     } else if (baseline) {
       const revert = await runRevertRed(shell, cwd, baseline, verifyCommand, gateTimeoutMs);
       if (revert.skipped) {
@@ -1112,6 +1144,7 @@ export const fixFlow = {
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
       timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
+      revertRed: { type: "string", enum: ["auto", "on", "off"] },
     },
     ["task"],
   ),
@@ -1147,7 +1180,8 @@ export const fixFlow = {
         });
       }
     }
-    const { agent, prompt, shell, phase, log, parallel, checkpoint } = ctx;
+    const { agent, prompt, shell: rawShell, phase, log, parallel, checkpoint } = ctx;
+    const { shell, stats: shellStats } = createShellTracker(rawShell);
     const cwd = input.__workCwd ?? run.cwd;
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
@@ -1156,6 +1190,12 @@ export const fixFlow = {
     let rootCause = "";
     let changeSummary = "";
     let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
+    const checksOut = () => ({
+      ...checksRecord,
+      shellCalls: shellStats.calls,
+      shellMs: shellStats.ms,
+      verifyRuns: shellStats.calls,
+    });
     let baseline;
     let baselineSkip;
     let configBaseline;
@@ -1174,6 +1214,7 @@ export const fixFlow = {
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
       const approvalMode = input.approval ?? defaults.approval ?? "never";
+      const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
       let preApprovalDone = false;
@@ -1226,7 +1267,7 @@ export const fixFlow = {
             base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
             focus: focus ? `\n\n本次审查视角：${focus}` : "",
             files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
-            verify: JSON.stringify({ verify: verify ?? null, checks: checksRecord }),
+            verify: JSON.stringify({ verify: verify ?? null, checks: checksOut() }),
           },
         );
 
@@ -1281,7 +1322,7 @@ export const fixFlow = {
               mode: "fast",
               rounds: 0,
               rootCause: "(写入前审批未通过，详见 history)",
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1289,7 +1330,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1323,7 +1364,7 @@ export const fixFlow = {
                   ...(changeSummary ? { changeSummary } : {}),
                   ...(machine.gate ? { gate: machine.gate } : {}),
                   review: review.review,
-                  checks: checksRecord,
+                  checks: checksOut(),
                   implementation: IMPLEMENTATION,
                   history,
                 };
@@ -1337,7 +1378,7 @@ export const fixFlow = {
               ...(changeSummary ? { changeSummary } : {}),
               ...(machine.gate ? { gate: machine.gate } : {}),
               review: review.review,
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1408,7 +1449,7 @@ export const fixFlow = {
               mode: "full",
               rounds: 0,
               rootCause,
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1454,7 +1495,7 @@ export const fixFlow = {
           },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1503,7 +1544,7 @@ export const fixFlow = {
               verify: lastVerify,
               review: review.review,
               ...(lastGate ? { gate: lastGate } : {}),
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1519,7 +1560,7 @@ export const fixFlow = {
           verify: lastVerify,
           review: lastReview,
           ...(lastGate ? { gate: lastGate } : {}),
-          checks: checksRecord,
+          checks: checksOut(),
           implementation: IMPLEMENTATION,
           history,
         };
@@ -1534,7 +1575,7 @@ export const fixFlow = {
         ...(lastVerify ? { verify: lastVerify } : {}),
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
-        checks: checksRecord,
+        checks: checksOut(),
         implementation: IMPLEMENTATION,
         history,
       };
@@ -1548,7 +1589,7 @@ export const fixFlow = {
         ...(lastVerify ? { verify: lastVerify } : {}),
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
-        checks: checksRecord,
+        checks: checksOut(),
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
@@ -1578,6 +1619,7 @@ export const featureFlow = {
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
       timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
+      revertRed: { type: "string", enum: ["auto", "on", "off"] },
     },
     ["task"],
   ),
@@ -1615,7 +1657,8 @@ export const featureFlow = {
         });
       }
     }
-    const { agent, prompt, shell, phase, log, parallel, checkpoint } = ctx;
+    const { agent, prompt, shell: rawShell, phase, log, parallel, checkpoint } = ctx;
+    const { shell, stats: shellStats } = createShellTracker(rawShell);
     const cwd = input.__workCwd ?? run.cwd;
     const mainCwd = input.__mainCwd ?? run.cwd;
     const extra = contextBlock(input.context);
@@ -1623,6 +1666,12 @@ export const featureFlow = {
     let feedback = "";
     let changeSummary = "";
     let checksRecord = { changedFiles: [], revertRed: "not-run", reviewPaths: "not-run", testFilesTouched: [], controlFilesTouched: [] };
+    const checksOut = () => ({
+      ...checksRecord,
+      shellCalls: shellStats.calls,
+      shellMs: shellStats.ms,
+      verifyRuns: shellStats.calls,
+    });
     let research;
     let baseline;
     let baselineSkip;
@@ -1644,6 +1693,7 @@ export const featureFlow = {
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
       const approvalMode = input.approval ?? defaults.approval ?? "never";
+      const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
       let preApprovalDone = false;
@@ -1729,7 +1779,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               mode: reportedMode,
               rounds: 0,
               ...(research ? { research } : {}),
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1800,7 +1850,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs), revertRedMode });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1832,7 +1882,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               base: reviewerInstructions(cwd, input.task, clip(changeSummary, 3000), extra),
               focus: focus ? `\n\n本次审查视角：${focus}` : "",
               files: checksRecord.changedFiles.length > 0 ? checksRecord.changedFiles.join(", ") : "(基线不可用或未改动)",
-              verify: JSON.stringify({ verify: lastVerify ?? null, checks: checksRecord }),
+              verify: JSON.stringify({ verify: lastVerify ?? null, checks: checksOut() }),
             },
           );
         lastReview = await runReviewFanout({
@@ -1922,7 +1972,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               review: lastReview,
               ...(lastUi ? { ui: lastUi } : {}),
               ...(lastGate ? { gate: lastGate } : {}),
-              checks: checksRecord,
+              checks: checksOut(),
               implementation: IMPLEMENTATION,
               history,
             };
@@ -1940,7 +1990,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           review: lastReview,
           ...(lastUi ? { ui: lastUi } : {}),
           ...(lastGate ? { gate: lastGate } : {}),
-          checks: checksRecord,
+          checks: checksOut(),
           implementation: IMPLEMENTATION,
           history,
         };
@@ -1956,7 +2006,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastUi ? { ui: lastUi } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
-        checks: checksRecord,
+        checks: checksOut(),
         implementation: IMPLEMENTATION,
         history,
       };
@@ -1971,7 +2021,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         ...(lastReview ? { review: lastReview } : {}),
         ...(lastUi ? { ui: lastUi } : {}),
         ...(lastGate ? { gate: lastGate } : {}),
-        checks: checksRecord,
+        checks: checksOut(),
         implementation: IMPLEMENTATION,
         history: [...history, `error: ${clip(String(error?.message ?? error), 500)}`],
       };
@@ -2083,6 +2133,7 @@ const nativeTaskResultSchema = objectSchema(
     verifySummary: { type: "string" },
     reviewSummary: { type: "string" },
     gateExitCode: { type: "integer" },
+    gateMs: { type: "integer" },
     history: strings,
   },
   ["id", "workstream", "ok", "rounds", "history"],
@@ -2113,6 +2164,9 @@ const nativePipelineOutput = objectSchema(
     plan: strings,
     blocked: strings,
     results: { type: "array", items: nativeTaskResultSchema },
+    shellCalls: { type: "integer" },
+    shellMs: { type: "integer" },
+    verifyRuns: { type: "integer" },
     implementation: { type: "string" },
     history: strings,
   },
@@ -2124,7 +2178,8 @@ export const nativePipelineFlow = {
     "pi-eink 原生客户端剩余开发流水线：按 wave/workstream 从内置任务目录选择任务（或自定义 task），每个任务由对应专业 agent bot 实现 → qa 验证 → 确定性门禁 → code-reviewer 审查（路径机器核对），失败回退重做最多 maxRounds 轮；支持 capabilities 门槛（apns/app-group/testflight）、dryRun 计划与 finalVerifyCommand 波次总门禁。",
   input: nativePipelineInput,
   output: nativePipelineOutput,
-  async run(input, { agent, prompt, shell, phase, log, run }) {
+  async run(input, { agent, prompt, shell: rawShell, phase, log, run }) {
+    const { shell, stats: shellStats } = createShellTracker(rawShell);
     const cwd = run.cwd;
     const defaults = readProjectDefaults(cwd);
     const wave = input.wave ?? "w1";
@@ -2313,7 +2368,7 @@ QA 结果：
         summary,
         ...(lastVerify?.summary ? { verifySummary: String(lastVerify.summary) } : {}),
         ...(lastReview?.summary ? { reviewSummary: String(lastReview.summary) } : {}),
-        ...(lastGate ? { gateExitCode: lastGate.exitCode } : {}),
+        ...(lastGate ? { gateExitCode: lastGate.exitCode, gateMs: lastGate.durationMs } : {}),
         history: taskHistory,
       };
       results.push(result);
@@ -2349,6 +2404,9 @@ QA 结果：
       plan,
       ...(blocked.length ? { blocked } : {}),
       results,
+      shellCalls: shellStats.calls,
+      shellMs: shellStats.ms,
+      verifyRuns: shellStats.calls,
       implementation: IMPLEMENTATION,
       history,
     };

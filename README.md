@@ -61,6 +61,7 @@ featureFlow:
 | `isolate` | `true` | 在 `withWorktree` 隔离 worktree 里跑整个流程，`ok` 才把改动应用回主工作区（`result.worktree = {path, branch, applied}`；失败时改动留在 worktree 不污染主线）；非 git 或工作区不干净时自动回退 in-place 并在 history 记录 |
 | `parallel` | `false` | 只读节点并行扇出：featureFlow 调研拆「代码/风险」双视角、审查拆「correctness/tests」双视角并合并。实测小任务成本 +70%（$0.020→$0.038）而耗时无改善（47s→64s），故默认关，难任务/跨模块任务再显式开 |
 | `timeoutMs` | `300000` | 单节点超时（60s~2h）；本地慢模型（如 `sushi/qwen4`）建议调到 `600000`（实测 qwen4 prefill ~450 tok/s 且服务端 `--prefix-cache-disk` 未生效：同前缀两次请求 `cached_tokens` 仍为 0、耗时 14.6s vs 14.0s；默认 300s 会 `Agent attempt timed out`）；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
+| `revertRed` | `"auto"` | `auto` / `on` / `off`：`runMachineChecks` 每轮默认会跑 gate + revert-red sanity + revert-red 共 3 次 `verifyCommand`；`auto` 下若单次 gate 耗时 ≥ 120s（`PI_WORKFLOW_HEAVY_GATE_MS` 可覆盖）自动跳过 revert-red 并在 history 写 warn（`revertRed:"on"` 可对慢门禁强制证明）；`off` 只跑 1 次 gate。`checks` 新增 `shellCalls` / `shellMs` / `verifyRuns` 统计宿主 shell 调用，`gate.durationMs` 记录门禁耗时 |
 | `approval` | `"never"` | 流程内人工审批门（引擎 `checkpoint`）：`pre-fix`（写入前）、`final`（改动完成后应用前）、`both`、`never`。需要 UI 或有 `workflow_respond` 的会话；拒绝即返回 `ok:false`，worktree 隔离下改动不会应用回主工作区 |
 
 预算兜底：扩展注册了 `workflow` tool_call 钩子，调用方漏传 `budget` 时自动注入默认值（tokens soft 400k / hard 800k、agentLaunches soft 10 / hard 20、durationMs soft 1h / hard 2h），只作用于 `fixFlow` / `featureFlow` / `nativePipelineFlow`。
@@ -69,7 +70,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.15.0`，形如 `0.15.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.17.0`，形如 `0.17.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -127,6 +128,7 @@ featureFlow:
 - 软链文件不入基线（记入 `unreadable`，不物化、不被 rollback 删除）；`validateBlockers` 支持绝对路径/空格/CJK/无扩展名路径与软链 cwd。
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
+- 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
 - revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
 - revert-red 在临时目录跑的是 `verifyCommand`，只对“测试能独立运行”的项目有效；依赖外部服务或数据库的项目会 `skipped`/误判，需手工确认口径。
 - **改流程后不要对旧的 failed / stopped run 做 retry / resume**：journal 按路径回放（`function/fixFlow/1`、`agent/callsite…occurrence:1`），不校验函数源码，旧节点结果会被复用。直接重开新 run。
@@ -135,7 +137,7 @@ featureFlow:
 ## 测试
 
 ```sh
-npm test        # 快速单测（76 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（81 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 
