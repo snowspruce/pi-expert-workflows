@@ -1156,14 +1156,14 @@ test("模型分层：models 透传到各节点 agent 与 engineer handle", async
       verifyCommand: "npm test",
       maxRounds: 1,
       mode: "full",
-      models: { diagnose: "prov/strong:high", engineer: "prov/cheap", verify: "prov/qa", review: "prov/reviewer" },
+      models: { diagnose: "prov/strong:high", engineer: "prov/cheap:off", verify: "prov/qa:low", review: "prov/reviewer:high" },
     },
     { agent, prompt: fakePrompt, shell: async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
   );
   assert.deepEqual(seen.find((s) => s.bot === "troubleshooter").model, "prov/strong:high");
-  assert.deepEqual(seen.find((s) => s.bot === "fullstack-engineer" && s.handle).model, "prov/cheap");
-  assert.deepEqual(seen.find((s) => s.bot === "qa").model, "prov/qa");
-  assert.deepEqual(seen.find((s) => s.bot === "code-reviewer").model, "prov/reviewer");
+  assert.deepEqual(seen.find((s) => s.bot === "fullstack-engineer" && s.handle).model, "prov/cheap:off");
+  assert.deepEqual(seen.find((s) => s.bot === "qa").model, "prov/qa:low");
+  assert.deepEqual(seen.find((s) => s.bot === "code-reviewer").model, "prov/reviewer:high");
 });
 
 test("review 并行双视角：合并 pass/blockers/summary；单分支 blocker 即失败", async () => {
