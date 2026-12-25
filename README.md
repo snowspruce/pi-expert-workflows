@@ -57,10 +57,10 @@ featureFlow:
 
 | 入参 | 默认 | 说明 |
 | --- | --- | --- |
-| `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`，值必须是引擎格式 `provider/model:thinking`（如 `"deepseek/deepseek-v4-pro:high"`、`"deepseek/deepseek-flash:off"`）。A/B 实测 `feature-order-state-machine`：默认 flash engineer 2 轮 $0.043；换 `deepseek/deepseek-v4-pro:high` 1 轮通过但 $0.080（+84% 成本）；换本地 `sushi/qwen4:off` 在默认 300s 超时下失败（prefill 慢、无 prompt cache，见 `timeoutMs` 行） |
+| `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`，值必须是引擎格式 `provider/model:thinking`（如 `"deepseek/deepseek-v4-pro:high"`、`"deepseek/deepseek-flash:off"`）。A/B 实测 `feature-order-state-machine`：默认 flash engineer 2 轮 $0.043；换 `deepseek/deepseek-v4-pro:high` 1 轮通过但 $0.080（+84% 成本）；本地 `sushi/qwen4:off` 需配合调大 `timeoutMs` 且去 skill 目录（0.13.0 `skills:["!*"]` 后 systemPrompt 75k→~9k 字符），实测 2/2 通过但 fix 4.4 分钟、feature 13.2 分钟（见下方「本地模型离线验证」） |
 | `isolate` | `true` | 在 `withWorktree` 隔离 worktree 里跑整个流程，`ok` 才把改动应用回主工作区（`result.worktree = {path, branch, applied}`；失败时改动留在 worktree 不污染主线）；非 git 或工作区不干净时自动回退 in-place 并在 history 记录 |
 | `parallel` | `false` | 只读节点并行扇出：featureFlow 调研拆「代码/风险」双视角、审查拆「correctness/tests」双视角并合并。实测小任务成本 +70%（$0.020→$0.038）而耗时无改善（47s→64s），故默认关，难任务/跨模块任务再显式开 |
-| `timeoutMs` | `300000` | 单节点超时（60s~2h）；本地慢模型（如 `sushi/qwen4`）需要调大（实测 qwen4 prefill ~450 tok/s 且无 prompt cache，30k 上下文每轮约 65s+，默认 300s 会 `Agent attempt timed out`）；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
+| `timeoutMs` | `300000` | 单节点超时（60s~2h）；本地慢模型（如 `sushi/qwen4`）建议调到 `600000`（实测 qwen4 prefill ~450 tok/s 且服务端 `--prefix-cache-disk` 未生效：同前缀两次请求 `cached_tokens` 仍为 0、耗时 14.6s vs 14.0s；默认 300s 会 `Agent attempt timed out`）；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
 | `approval` | `"never"` | 流程内人工审批门（引擎 `checkpoint`）：`pre-fix`（写入前）、`final`（改动完成后应用前）、`both`、`never`。需要 UI 或有 `workflow_respond` 的会话；拒绝即返回 `ok:false`，worktree 隔离下改动不会应用回主工作区 |
 
 预算兜底：扩展注册了 `workflow` tool_call 钩子，调用方漏传 `budget` 时自动注入默认值（tokens soft 400k / hard 800k、agentLaunches soft 10 / hard 20、durationMs soft 1h / hard 2h），只作用于 `fixFlow` / `featureFlow` / `nativePipelineFlow`。
@@ -148,6 +148,9 @@ npm run eval                              # 跑全部 25 条 case，写 evals/ru
 node scripts/eval.mjs --repeat=3          # 每条跑 3 次：pass@1 + 轮数方差
 node scripts/eval.mjs --only=fix-cache-number-key --concurrency=1
 node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json（未知参数/未知 case id/缺夹具/非 schemaVersion=1 的基线均在跑前退出 2）
+# 本地模型离线验证（不花 token；慢，只用于后台/离线场景；权威基线与交互流程保持云端默认模型）
+node scripts/eval.mjs --only=feature-order-state-machine,fix-inventory-reservation --repeat=1 --concurrency=1 --timeout=1200000 \
+  --args='{"models":{"diagnose":"sushi/qwen4:off","research":"sushi/qwen4:off","engineer":"sushi/qwen4:off","verify":"sushi/qwen4:off","review":"sushi/qwen4:off","ui":"sushi/qwen4:off"},"timeoutMs":600000}'
 ```
 
 - `evals/fixtures/<id>/`：最小夹具仓库（`node --test` 可跑），git 初始化后作为改动基线
