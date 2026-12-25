@@ -166,11 +166,11 @@ for (const run of runs) {
 
   for (const line of result?.history ?? []) {
     // 只统计真正的失败行（warn/降级/回滚等不算失败；含 "passed" 字样的失败摘要也不会被误过滤）
-    const match = /^(round \d+:|fast:)\s*(?:(verify|review|ui)\s+)?failed\b/.exec(line);
+    const match = /^(round \d+:|fast:|[A-Z][A-Z0-9-]* round \d+:)\s*(?:(verify|review|ui)\s+)?failed\b/.exec(line);
     const crash = /^error:\s*/.test(line);
     if (!match && !crash) continue;
     const reason = line
-      .replace(/^(round \d+:|fast:)\s*/, "")
+      .replace(/^(round \d+:|fast:|[A-Z][A-Z0-9-]* round \d+:)\s*/, "")
       .replace(/^[^—]*failed\s*—\s*/, "")
       .replace(/^error:\s*/, "")
       .replace(/\s+/g, " ")

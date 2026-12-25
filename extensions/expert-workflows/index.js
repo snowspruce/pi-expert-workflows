@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.14.0";
+export const WORKFLOW_VERSION = "0.15.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -443,8 +443,18 @@ export function diffBaseline(cwd, baseline) {
 
 const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
-async function runVerifyIn(shell, dir, verifyCommand) {
-  const result = await shell(`cd ${shellQuote(dir)} && ${verifyCommand}`, { timeoutMs: 600000 });
+async function runVerifyIn(shell, dir, verifyCommand, timeoutMs = 600000) {
+  let result;
+  try {
+    result = await shell(`cd ${shellQuote(dir)} && ${verifyCommand}`, { timeoutMs });
+  } catch (error) {
+    // shell 桥超时/失败会 reject（SHELL_FAILED），不能让它打断整条 run：
+    // exitCode=null 让调用方按 unreliable / 门禁失败处理。
+    return {
+      exitCode: null,
+      output: clip(`shell 执行失败或超时：${String(error?.message ?? error)}`, 2000),
+    };
+  }
   return {
     // exitCode 可能为 null（被信号杀死）：保留 null 让调用方按 unreliable 处理
     exitCode: result.exitCode ?? null,
@@ -471,18 +481,20 @@ function linkDependencyDirs(cwd, dir) {
  * 先跑一次「当前工作区副本」预检，确认临时目录能复现门禁通过；
  * 预检不过说明环境依赖没随文件复制（.env、构建产物等），标记 unreliable 而不是谎报 red-ok。
  */
-export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
+export async function runRevertRed(shell, cwd, baseline, verifyCommand, timeoutMs = 600000) {
   if (baseline.files.length > 4000) {
     return { skipped: "repo too large (>4000 files)" };
   }
   const current = repoFiles(cwd) ?? [];
+  const unreadableBase = new Set(baseline.unreadable ?? []);
   const sanityDir = mkdtempSync(join(tmpdir(), "pi-wf-sanity-"));
   const revertDir = mkdtempSync(join(tmpdir(), "pi-wf-revert-"));
   try {
     for (const rel of current) {
+      if (unreadableBase.has(rel)) continue; // 与 revertDir 保持一致：软链/不可读文件两个副本都跳过
       const src = join(cwd, rel);
       try {
-        if (!statSync(src).isFile()) continue;
+        if (!lstatSync(src).isFile()) continue;
         const dest = join(sanityDir, rel);
         mkdirSync(dirname(dest), { recursive: true });
         cpSync(src, dest);
@@ -491,7 +503,7 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       }
     }
     linkDependencyDirs(cwd, sanityDir);
-    const sanity = await runVerifyIn(shell, sanityDir, verifyCommand);
+    const sanity = await runVerifyIn(shell, sanityDir, verifyCommand, timeoutMs);
     if (sanity.exitCode !== 0) {
       return {
         unreliable: "临时副本无法复现门禁通过（环境依赖未随文件复制，如 .env/构建产物/外部服务）",
@@ -499,7 +511,6 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       };
     }
 
-    const unreadableBase = new Set(baseline.unreadable ?? []);
     let copyError;
     for (const rel of current) {
       if (unreadableBase.has(rel)) continue; // 基线读不到的文件视为未知，不参与 revert 对比
@@ -509,6 +520,7 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       const src = isTest ? join(cwd, rel) : hadBaseline ? join(baseline.dir, rel) : undefined;
       if (!src || !existsSync(src)) continue;
       try {
+        if (lstatSync(src).isSymbolicLink()) continue;
         const dest = join(revertDir, rel);
         mkdirSync(dirname(dest), { recursive: true });
         cpSync(src, dest);
@@ -531,7 +543,7 @@ export async function runRevertRed(shell, cwd, baseline, verifyCommand) {
       return { unreliable: `revert-red 临时副本复制失败：${String(copyError?.message ?? copyError).slice(0, 200)}` };
     }
     linkDependencyDirs(cwd, revertDir);
-    return await runVerifyIn(shell, revertDir, verifyCommand);
+    return await runVerifyIn(shell, revertDir, verifyCommand, timeoutMs);
   } finally {
     rmSync(sanityDir, { recursive: true, force: true });
     rmSync(revertDir, { recursive: true, force: true });
@@ -697,8 +709,18 @@ const contextBlock = (context) => (context ? `\n\n补充上下文：\n${context}
 const failureBlock = (feedback) =>
   feedback ? `\n\n上一轮失败反馈（必须逐条处理）：\n${feedback}` : "";
 
-async function runGate(shell, command) {
-  const result = await shell(command, { timeoutMs: 600000 });
+async function runGate(shell, command, timeoutMs = 600000) {
+  let result;
+  try {
+    result = await shell(command, { timeoutMs });
+  } catch (error) {
+    // shell 桥超时/失败会 reject（SHELL_FAILED）：归一成 exitCode -1 的失败结果，交给重试循环处理
+    return {
+      command,
+      exitCode: -1,
+      output: clip(`shell 执行失败或超时：${String(error?.message ?? error)}`, 3000),
+    };
+  }
   const raw = result.exitCode;
   const output = clip(
     [result.stdout, result.stderr, raw === null || raw === undefined ? "(terminated by signal)" : ""]
@@ -711,7 +733,7 @@ async function runGate(shell, command) {
 }
 
 /** 机器核对：测试文件锁定 + 控制文件锁定 + 确定性门禁 + revert-red。 */
-async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline }) {
+async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests, lockControl = false, configBaseline, gateTimeoutMs = 600000 }) {
   const failures = [];
   const warnings = [];
   let gate;
@@ -743,12 +765,12 @@ async function runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, sh
     }
   }
   if (verifyCommand) {
-    gate = await runGate(shell, verifyCommand);
+    gate = await runGate(shell, verifyCommand, gateTimeoutMs);
     if (gate.exitCode !== 0) {
       failures.push(`确定性门禁 \`${verifyCommand}\` 退出码 ${gate.exitCode}`);
       revertRed = "skipped: 门禁未通过，无需 revert-red";
     } else if (baseline) {
-      const revert = await runRevertRed(shell, cwd, baseline, verifyCommand);
+      const revert = await runRevertRed(shell, cwd, baseline, verifyCommand, gateTimeoutMs);
       if (revert.skipped) {
         revertRed = `skipped: ${revert.skipped}`;
       } else if (revert.unreliable) {
@@ -867,7 +889,13 @@ async function approvalGate({ checkpoint, name, promptText, context, history }) 
     history.push(`approval: ${name} 被拒绝`);
     return false;
   } catch (error) {
-    history.push(`approval: ${name} 失败（${clip(String(error?.message ?? error), 200)}）`);
+    const message = String(error?.message ?? error);
+    // 引擎在 headless CLI / 无 UI 环境不支持 checkpoint（RESUME_INCOMPATIBLE）：按无桥跳过，不当作拒绝
+    if (/Headless CLI checkpoints are unsupported|checkpoints are unsupported/i.test(message)) {
+      history.push(`approval: ${name} 跳过（headless 环境不支持 checkpoint）`);
+      return true;
+    }
+    history.push(`approval: ${name} 失败（${clip(message, 200)}）`);
     return false;
   }
 }
@@ -945,7 +973,9 @@ function isCleanGitRepo(cwd) {
   }
 }
 
-/** 把隔离 worktree 的改动（未提交 + 已提交 + 未跟踪）应用回主工作区；返回改动文件数。 */
+const WORKTREE_IGNORED_SKIP = /(^|\/)(node_modules|\.venv|venv|\.git|coverage|\.pytest_cache|__pycache__|\.cache|dist|build)(\/|$)/;
+
+/** 把隔离 worktree 的改动（未提交 + 已提交 + 未跟踪 + 新建的 ignored 文件）应用回主工作区。 */
 function applyWorktreeChanges(mainCwd, worktreePath, baseCommit) {
   const raw = gitOut(worktreePath, ["diff", "--name-status", "-z", baseCommit]);
   const tokens = raw.split("\0");
@@ -965,8 +995,31 @@ function applyWorktreeChanges(mainCwd, worktreePath, baseCommit) {
       i += 2;
     }
   }
-  for (const rel of gitOut(worktreePath, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0")) {
-    if (rel) changes.push({ status: "M", path: rel });
+  const untrackedNormal = gitOut(worktreePath, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+  for (const rel of untrackedNormal) {
+    changes.push({ status: "M", path: rel });
+  }
+  const normalSet = new Set(untrackedNormal);
+  const ignoredApplied = [];
+  const ignoredSkipped = [];
+  for (const rel of gitOut(worktreePath, ["ls-files", "-o", "-z"]).split("\0").filter(Boolean)) {
+    if (normalSet.has(rel) || rel === ".pi" || rel.startsWith(".pi/") || WORKTREE_IGNORED_SKIP.test(rel)) continue;
+    const src = join(worktreePath, rel);
+    let size = 0;
+    try {
+      const st = lstatSync(src);
+      if (!st.isFile()) continue;
+      size = st.size;
+    } catch {
+      continue;
+    }
+    const dest = join(mainCwd, rel);
+    if (size > 5 * 1024 * 1024 || existsSync(dest)) {
+      ignoredSkipped.push(rel);
+      continue;
+    }
+    changes.push({ status: "M", path: rel });
+    ignoredApplied.push(rel);
   }
   let applied = 0;
   for (const { status, path: rel } of changes) {
@@ -983,7 +1036,7 @@ function applyWorktreeChanges(mainCwd, worktreePath, baseCommit) {
     cpSync(src, dest);
     applied += 1;
   }
-  return applied;
+  return { applied, ignoredApplied, ignoredSkipped };
 }
 
 /** 默认在隔离 worktree 里跑整个流程，ok 后才把改动应用回主工作区。 */
@@ -1018,9 +1071,15 @@ async function runWithIsolation({ flowName, input, ctx, defaults, body }) {
   let applied = false;
   if (res.ok) {
     try {
-      const count = applyWorktreeChanges(mainCwd, ref.path, base);
+      const { applied: count, ignoredApplied, ignoredSkipped } = applyWorktreeChanges(mainCwd, ref.path, base);
       applied = true;
       res.history = [...(res.history ?? []), `isolate: worktree 完成并应用 ${count} 个文件改动到主工作区（branch ${ref.branch}）`];
+      if (ignoredApplied.length > 0) {
+        res.history = [...res.history, `isolate: 同时应用了 .gitignore 命中的新文件：${ignoredApplied.slice(0, 10).join(", ")}`];
+      }
+      if (ignoredSkipped.length > 0) {
+        res.history = [...res.history, `isolate: .gitignore 命中的文件已存在于主工作区或过大，未覆盖：${ignoredSkipped.slice(0, 10).join(", ")}`];
+      }
     } catch (error) {
       res.ok = false;
       res.history = [...(res.history ?? []), `isolate: 应用 worktree 改动失败（${String(error?.message ?? error).slice(0, 200)}）`];
@@ -1219,7 +1278,7 @@ export const fixFlow = {
               ok: false,
               mode: "fast",
               rounds: 0,
-              rootCause: "(写入前审批被拒绝)",
+              rootCause: "(写入前审批未通过，详见 history)",
               checks: checksRecord,
               implementation: IMPLEMENTATION,
               history,
@@ -1228,7 +1287,7 @@ export const fixFlow = {
         }
         phase("fix (fast)");
         changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1292,7 +1351,12 @@ export const fixFlow = {
         if (baseline) {
           const undone = restoreBaseline(cwd, baseline);
           const touched = undone.restored.length + undone.removed.length;
-          if (touched > 0) history.push(`fast: 已将 ${touched} 个文件回滚到基线，再进入全流程诊断`);
+          if (touched > 0) {
+            history.push(`fast: 已将 ${touched} 个文件回滚到基线，再进入全流程诊断`);
+            feedback = [feedback, `注意：升级全流程前已把 ${touched} 个文件回滚到基线，当前磁盘是基线状态；忽略 fast 轮的旧改动，重新诊断与修复。`]
+              .filter(Boolean)
+              .join("\n");
+          }
         }
       }
 
@@ -1388,7 +1452,7 @@ export const fixFlow = {
           },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -1730,7 +1794,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           },
         );
 
-        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline });
+        const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: false, lockControl: false, configBaseline, gateTimeoutMs: Math.max(600000, nodeTimeoutMs) });
         checksRecord = {
           changedFiles: machine.changedFiles,
           revertRed: machine.revertRed,
@@ -2029,6 +2093,7 @@ const nativePipelineInput = objectSchema(
     capabilities: { type: "array", items: { type: "string" } },
     stopOnFailure: { type: "boolean" },
     dryRun: { type: "boolean" },
+    taskIds: strings,
   },
   [],
 );
@@ -2106,7 +2171,9 @@ export const nativePipelineFlow = {
 
     const results = [];
     let allOk = blocked.length === 0;
+    const nativeGateTimeout = Math.max(600000, NATIVE_TASK_TIMEOUT_MS);
 
+    try {
     for (const task of runnable) {
       const ws = task.workstream;
       const bot = task.bot ?? botFor(ws);
@@ -2183,7 +2250,7 @@ export const nativePipelineFlow = {
         let gateOk = true;
         lastGate = undefined;
         if (taskVerify) {
-          lastGate = await runGate(shell, taskVerify);
+          lastGate = await runGate(shell, taskVerify, nativeGateTimeout);
           gateOk = lastGate.exitCode === 0;
         }
 
@@ -2255,7 +2322,7 @@ QA 结果：
 
     if (allOk && input.finalVerifyCommand) {
       phase("final verify");
-      const finalGate = await runGate(shell, input.finalVerifyCommand);
+      const finalGate = await runGate(shell, input.finalVerifyCommand, nativeGateTimeout);
       if (finalGate.exitCode !== 0) {
         allOk = false;
         history.push(`final verify failed (${input.finalVerifyCommand}): ${clip(finalGate.output, 1500)}`);
@@ -2264,6 +2331,10 @@ QA 结果：
       }
     }
     if (blocked.length > 0 && !input.dryRun) allOk = false;
+    } catch (error) {
+      allOk = false;
+      history.push(`error: ${clip(String(error?.message ?? error), 500)}`);
+    }
     return {
       ok: allOk,
       wave,

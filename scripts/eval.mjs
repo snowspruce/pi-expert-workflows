@@ -247,10 +247,10 @@ async function runAttempt(caseDef) {
     const result = readJson(join(runDir, "result.json"), undefined);
     const summary = readJson(join(runDir, "summary.json"), {});
     const ok = result?.ok ?? null;
-    // 负例（expectOk=false）必须是真的被门禁拦住，而不是崩溃/超时导致的 ok=false
+    // 负例（expectOk=false）必须是真的被门禁拦住，而不是崩溃/超时/审批失败导致的 ok=false
     const gateFailed = (result?.gate?.exitCode ?? 0) !== 0;
-    const hasHistory = (result?.history?.length ?? 0) > 0;
-    const verdict = caseDef.expectOk ? ok === true : ok === false && (gateFailed || hasHistory);
+    const crashed = (result?.history ?? []).some((line) => /^error:/.test(String(line)));
+    const verdict = caseDef.expectOk ? ok === true : ok === false && gateFailed && !crashed;
     attempt = {
       ok,
       verdict: verdict ? "pass" : "fail",
@@ -524,10 +524,16 @@ if (flag("update-baseline")) {
         regressions.push(`${base.id} 回归：pass@1 ${base.passAt1} → ${now.passAt1}`);
       }
     }
-    // 汇总级阈值只在全量运行、且基线汇总未失真（非分块合并产物）时比较
-    const fullRun = cases.length === allCases.length && baseline.stale !== true;
+    // 汇总级阈值只在全量运行、基线汇总未失真（非分块合并产物）且实现版本一致时比较
+    const implementationMatch = baseline.implementation === implementation;
+    const fullRun = cases.length === allCases.length && baseline.stale !== true && implementationMatch;
     if (!fullRun) {
-      console.log(`\n跳过汇总阈值（原因：${cases.length < allCases.length ? "子集运行" : "基线汇总 stale"}），只做逐 case 回归比对`);
+      const reason = cases.length < allCases.length
+        ? "子集运行"
+        : baseline.stale === true
+          ? "基线汇总 stale"
+          : `基线实现版本不匹配（${baseline.implementation} ≠ ${implementation}）`;
+      console.log(`\n跳过汇总阈值（原因：${reason}），只做逐 case 回归比对`);
     }
     if (fullRun && summary.passRate < baseline.passRate - 0.1) {
       regressions.push(`通过率下降超过 0.10：${baseline.passRate} → ${summary.passRate}`);

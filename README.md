@@ -69,7 +69,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.14.0`，形如 `0.14.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.15.0`，形如 `0.15.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -114,6 +114,8 @@ featureFlow:
 
 - 查找顺序：`<project>/.pi/agents/<name>.md`（仅已信任项目）→ `~/.pi/agent/agents/<name>.md`
 - 正文追加进子 agent 的 `systemPromptAppend`（角色与工作方法）
+- 子 agent 默认 `skills: ["!*"]`：Pi 会把全部 skill 的 name/description/location 注入 system prompt（实测 167 个 skill 占 65,571 字符，约 system prompt 的 87%），小模型会被拖垮；调用方显式传 `skills` 可覆盖
+- 统一追加 `AGENT_DECISION_POLICY`：动手前先查清问题；有明确建议直接照做；无建议先调研→给 2~3 个选项→选最稳妥且最小改动执行并记录 assumption；仅不可逆/破坏性、缺关键凭据/权限、安全敏感且拿不准才停下报阻塞
 - frontmatter `tools:` 作为工具白名单（调用方未显式传 `tools` / `excludeTools` 时才生效）
 - 找不到 bot 文件直接报错，不静默降级
 
@@ -124,6 +126,7 @@ featureFlow:
 - 阶段之间不共享对话：engineer 用 handle 保持跨轮上下文，qa / reviewer 每轮全新，只看实际 diff 与上一轮反馈。
 - 软链文件不入基线（记入 `unreadable`，不物化、不被 rollback 删除）；`validateBlockers` 支持绝对路径/空格/CJK/无扩展名路径与软链 cwd。
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
+- 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
 - revert-red 在临时目录跑的是 `verifyCommand`，只对“测试能独立运行”的项目有效；依赖外部服务或数据库的项目会 `skipped`/误判，需手工确认口径。
 - **改流程后不要对旧的 failed / stopped run 做 retry / resume**：journal 按路径回放（`function/fixFlow/1`、`agent/callsite…occurrence:1`），不校验函数源码，旧节点结果会被复用。直接重开新 run。
@@ -132,7 +135,7 @@ featureFlow:
 ## 测试
 
 ```sh
-npm test        # 快速单测（55 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（76 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 

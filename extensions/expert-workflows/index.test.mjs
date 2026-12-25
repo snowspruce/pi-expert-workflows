@@ -658,6 +658,7 @@ test("fixFlow：mode=fast 没有 verifyCommand 时降级 full（不跳过门禁�
 test("fixFlow：fast 失败升级全流程前把文件回滚到基线", async () => {
   const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
   let diagnoseSaw = null;
+  let diagnosePromptText = "";
   const sends = [];
   const engineer = {
     send: async (text) => {
@@ -674,6 +675,7 @@ test("fixFlow：fast 失败升级全流程前把文件回滚到基线", async ()
   const agent = async (text, options) => {
     if (options.agentBot === "troubleshooter") {
       diagnoseSaw = readFileSync(join(dir, "src/a.js"), "utf8");
+      diagnosePromptText = text;
       return diagnose;
     }
     if (options.agentBot === "qa") return verifyPass;
@@ -689,6 +691,7 @@ test("fixFlow：fast 失败升级全流程前把文件回滚到基线", async ()
   assert.equal(result.ok, true);
   assert.equal(result.mode, "full");
   assert.match(result.history.join("\n"), /回滚到基线/);
+  assert.match(diagnosePromptText, /升级全流程前已把 \d+ 个文件回滚到基线/);
 });
 
 test("parseBotMarkdown 支持 YAML flow 与 block 写法的 tools", () => {
@@ -1480,4 +1483,169 @@ test("readProjectDefaults 读取 timeoutMs 并过滤越界值", () => {
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1200000 }), { trusted: true }).timeoutMs, 1200000);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1000 }), { trusted: true }).timeoutMs, undefined);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 99999999 }), { trusted: true }).timeoutMs, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// 0.15.0 审查修复回归（H1/H2/M3/M4/M5/M6/M7）
+// ---------------------------------------------------------------------------
+
+test("H1: shell 门禁超时 reject 不会打断流程，按 exitCode -1 走失败重试", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "fixed";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const shell = async (cmd, options) => {
+    if (String(cmd).includes("npm test")) {
+      seenTimeout = options?.timeoutMs;
+      throw new Error("Shell command timed out after 900000ms");
+    }
+    return { exitCode: 0, stdout: "ok", stderr: "" };
+  };
+  let seenTimeout;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 900000 },
+    { agent, prompt: fakePrompt, shell, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.rounds, 1, "应进入完整重试循环并耗尽 1 轮，而不是提前 catch 成 rounds=0");
+  assert.equal(result.gate.exitCode, -1);
+  assert.match(result.gate.output, /超时/);
+  assert.equal(seenTimeout, 900000, "门禁 shell 超时应跟随 timeoutMs（大于 10 分钟时）");
+  assert.match(result.history.join("\n"), /确定性门禁 `npm test` 退出码 -1/);
+});
+
+test("H1: runRevertRed 在 shell reject 时返回 unreliable 而不是抛出", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  const badShell = async () => {
+    throw new Error("Shell command timed out after 600000ms");
+  };
+  const res = await runRevertRed(badShell, dir, baseline, "npm test");
+  assert.ok(res.unreliable, JSON.stringify(res));
+  assert.match(res.output ?? "", /超时/);
+});
+
+test("H1: nativePipelineFlow 异常被 catch，返回已完成的 results 与 error history", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": "x\n" });
+  const agent = async () => {
+    throw new Error("provider boom");
+  };
+  agent.create = () => ({ send: async () => "done" });
+  const result = await nativePipelineFlow.run(
+    { task: "custom task", workstream: "I1", maxRounds: 1, verifyCommand: "npm test" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.ok(Array.isArray(result.results));
+  assert.match(result.history.join("\n"), /error: provider boom/);
+});
+
+test("H2: headless checkpoint 不支持时审批门跳过并记 history，不误判为被拒绝", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(dir, "src/a.js"), FIXED);
+      return "fixed";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const checkpoint = async () => {
+    throw new Error("Headless CLI checkpoints are unsupported");
+  };
+  const shell = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+  const result = await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", approval: "pre-fix" },
+    { agent, prompt: fakePrompt, shell, checkpoint, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.match(result.history.join("\n"), /approval: approve-before-write 跳过（headless 环境不支持 checkpoint）/);
+});
+
+test("M3: worktree 应用时带上 .gitignore 命中的新文件并在 history 说明", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC, ".gitignore": "notes.local\n" });
+  let activeCwd = dir;
+  const shell = async (cmd) => realShellIn(activeCwd)(cmd);
+  const withWorktree = async (name, cb) => {
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "wf-wt-ign-")));
+    cpSync(dir, wt, { recursive: true });
+    const prev = activeCwd;
+    activeCwd = wt;
+    try {
+      return await cb({ path: wt, branch: `wf/${name}` });
+    } finally {
+      activeCwd = prev;
+    }
+  };
+  const engineer = {
+    send: async () => {
+      writeFileSync(join(activeCwd, "src/a.js"), FIXED);
+      writeFileSync(join(activeCwd, "notes.local"), "local note\n");
+      return "fixed + ignored note";
+    },
+  };
+  const agent = async (text, options) => {
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1 },
+    { agent, prompt: fakePrompt, shell, withWorktree, phase: () => {}, log: () => {}, run: { cwd: dir, runId: "ign12345-dead" } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(readFileSync(join(dir, "notes.local"), "utf8"), "local note\n");
+  assert.match(result.history.join("\n"), /同时应用了 \.gitignore 命中的新文件：notes\.local/);
+});
+
+test("M5: runRevertRed 预检与回退副本对软链处理一致，不假报 red-ok", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "target.js": "export const a = 1;\n", "src/a.test.js": "t\n" });
+  symlinkSync("target.js", join(dir, "link.js"));
+  const baseline = snapshotBaseline(dir, repoFiles(dir));
+  const res = await runRevertRed(realShellIn(dir), dir, baseline, "test -f link.js");
+  assert.ok(res.unreliable, `软链在两个副本中都被跳过，预检应失败为 unreliable：${JSON.stringify(res)}`);
+});
+
+test("M6: 隔离 worktree 下仍能用主仓库 .pi/agents 的项目级 bot", () => {
+  const main = mkdtempSync(join(tmpdir(), "wf-main-"));
+  mkdirSync(join(main, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(main, ".pi", "agents", "custom-bot.md"), "---\ntools: read\n---\nPROJECT BOT\n");
+  const wt = mkdtempSync(join(tmpdir(), "wf-wt-bot-"));
+  const configuration = { tools: [], skills: [], extensions: [], systemPromptAppend: "" };
+  prepareAgentBot(configuration, {
+    options: { agentBot: "custom-bot" },
+    cwd: wt,
+    projectCwd: main,
+    projectTrusted: true,
+    agentDir: AGENT_DIR,
+  });
+  assert.match(configuration.systemPromptAppend, /PROJECT BOT/);
+  assert.deepEqual(configuration.tools, ["!*", "read"]);
+});
+
+test("M7: nativePipelineFlow schema 接受 taskIds 并按它过滤 dryRun 计划", async () => {
+  const dir = makeGitRepo({ "a": "x\n" });
+  const result = await nativePipelineFlow.run(
+    { wave: "all", workstream: "all", taskIds: ["B-OPENAPI-CI"], dryRun: true },
+    { agent: async () => ({}), prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.plan.length, 1);
+  assert.match(result.plan[0], /B-OPENAPI-CI/);
+  assert.equal(nativePipelineFlow.input.properties.taskIds.type, "array");
 });
