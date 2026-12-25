@@ -15,6 +15,7 @@ import registerExtension, {
   NATIVE_PIPELINE_TASKS,
   acquireRepoLock,
   stampResumeGuard,
+  listAvailableBots,
   diffBaseline,
   isProjectTrusted,
   isTestPath,
@@ -1494,17 +1495,20 @@ test("timeoutMs 覆盖各节点超时（含 engineer handle create/send）", asy
   };
   const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
   await fixFlow.run(
-    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 900000 },
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 600000 },
     { agent, prompt: fakePrompt, shell: shellOk, phase: () => {}, log: () => {}, run: { cwd: dir } },
   );
-  assert.equal(seen.find((s) => s.kind === "agent" && s.bot === "troubleshooter").timeoutMs, 900000);
-  assert.equal(seen.find((s) => s.kind === "create").timeoutMs, 900000);
-  assert.equal(seen.find((s) => s.kind === "send").timeoutMs, 900000);
+  assert.equal(seen.find((s) => s.kind === "agent" && s.bot === "troubleshooter").timeoutMs, 600000);
+  assert.equal(seen.find((s) => s.kind === "create").timeoutMs, 600000);
+  assert.equal(seen.find((s) => s.kind === "send").timeoutMs, 600000);
+  assert.equal(fixFlow.input.properties.timeoutMs.maximum, 600000);
+  assert.equal(featureFlow.input.properties.timeoutMs.maximum, 600000);
 });
 
 test("readProjectDefaults 读取 timeoutMs 并过滤越界值", () => {
-  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1200000 }), { trusted: true }).timeoutMs, 1200000);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 600000 }), { trusted: true }).timeoutMs, 600000);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1000 }), { trusted: true }).timeoutMs, undefined);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 700000 }), { trusted: true }).timeoutMs, undefined);
   assert.equal(readProjectDefaults(projectDir({ timeoutMs: 99999999 }), { trusted: true }).timeoutMs, undefined);
 });
 
@@ -1530,20 +1534,20 @@ test("H1: shell 门禁超时 reject 不会打断流程，按 exitCode -1 走失�
   const shell = async (cmd, options) => {
     if (String(cmd).includes("npm test")) {
       seenTimeout = options?.timeoutMs;
-      throw new Error("Shell command timed out after 900000ms");
+      throw new Error("Shell command timed out after 600000ms");
     }
     return { exitCode: 0, stdout: "ok", stderr: "" };
   };
   let seenTimeout;
   const result = await fixFlow.run(
-    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 900000 },
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 600000 },
     { agent, prompt: fakePrompt, shell, phase: () => {}, log: () => {}, run: { cwd: dir } },
   );
   assert.equal(result.ok, false);
   assert.equal(result.rounds, 1, "应进入完整重试循环并耗尽 1 轮，而不是提前 catch 成 rounds=0");
   assert.equal(result.gate.exitCode, -1);
   assert.match(result.gate.output, /超时/);
-  assert.equal(seenTimeout, 900000, "门禁 shell 超时应跟随 timeoutMs（大于 10 分钟时）");
+  assert.equal(seenTimeout, 600000, "门禁 shell 超时应跟随 timeoutMs");
   assert.match(result.history.join("\n"), /确定性门禁 `npm test` 退出码 -1/);
 });
 
@@ -2014,4 +2018,83 @@ test("0.19: nativePipelineFlow 汇总 review needsHuman 到 task result", async 
   );
   assert.equal(result.ok, true);
   assert.ok(result.results[0].needsHuman.includes("review: 真机未验证"));
+});
+
+// ---------------------------------------------------------------------------
+// 0.20.0 动态 workflow：bot 清单报错 + scriptPath 预算/resume 保护
+// ---------------------------------------------------------------------------
+
+test("0.20: listAvailableBots 汇总全局与项目 bot；未知 agentBot 报错列出可用项", () => {
+  const globalBots = listAvailableBots({ agentDir: AGENT_DIR });
+  assert.ok(globalBots.includes("code-reviewer"));
+  assert.ok(globalBots.includes("qa"));
+
+  const project = mkdtempSync(join(tmpdir(), "wf-bots-proj-"));
+  mkdirSync(join(project, ".pi", "agents"), { recursive: true });
+  writeFileSync(join(project, ".pi", "agents", "custom-bot.md"), "---\ntools: read\n---\nCUSTOM\n");
+  const trusted = listAvailableBots({ agentDir: AGENT_DIR, projectTrusted: true, cwd: project, projectCwd: project });
+  assert.ok(trusted.includes("custom-bot"));
+  assert.ok(trusted.includes("code-reviewer"));
+  const untrusted = listAvailableBots({ agentDir: AGENT_DIR, projectTrusted: false, cwd: project, projectCwd: project });
+  assert.ok(!untrusted.includes("custom-bot"));
+
+  const configuration = { tools: [], skills: [], extensions: [], systemPromptAppend: "" };
+  assert.throws(
+    () => prepareAgentBot(configuration, { options: { agentBot: "no-such-bot" }, cwd: "/tmp", agentDir: AGENT_DIR }),
+    /Unknown agentBot "no-such-bot".*available: .*code-reviewer/,
+  );
+});
+
+test("0.20: scriptPath 指向固定流程时注入默认预算与 resume 戳；动态脚本不注入预算", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-scriptpath-"));
+  writeFileSync(join(dir, "saved-fix.js"), "return await fixFlow(args);\n");
+  writeFileSync(join(dir, "custom-audit.js"), "return await agent('audit', { timeoutMs: 300000 });\n");
+
+  const saved = { scriptPath: "saved-fix.js", args: { task: "x" } };
+  assert.deepEqual(injectDefaultBudget(saved, dir), DEFAULT_WORKFLOW_BUDGET);
+  stampResumeGuard(saved, dir);
+  assert.equal(saved.args.__implementation, IMPLEMENTATION);
+
+  const custom = { scriptPath: "custom-audit.js", args: { items: ["a"] } };
+  assert.equal(injectDefaultBudget(custom, dir), undefined);
+  stampResumeGuard(custom, dir);
+  assert.equal(custom.args.__implementation, IMPLEMENTATION, "scriptPath 动态脚本也打 resume 戳");
+
+  // 绝对路径 scriptPath 同样生效
+  const abs = { scriptPath: join(dir, "saved-fix.js"), args: { task: "x" } };
+  assert.deepEqual(injectDefaultBudget(abs, "/tmp"), DEFAULT_WORKFLOW_BUDGET);
+});
+
+test("0.20: tool_call 钩子按 ctx.cwd 解析 relative scriptPath", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-hook-cwd-"));
+  writeFileSync(join(dir, "saved-feature.js"), "return await featureFlow(args);\n");
+  const handlers = {};
+  registerBudgetHook({ on: (event, handler) => { handlers[event] = handler; } });
+  const call = { toolName: "workflow", input: { scriptPath: "saved-feature.js", args: { task: "x" } } };
+  await handlers.tool_call(call, { cwd: dir });
+  assert.deepEqual(call.input.budget, DEFAULT_WORKFLOW_BUDGET);
+  assert.equal(call.input.args.__implementation, IMPLEMENTATION);
+});
+
+test("0.20: 默认预算收紧；timeoutMs>300000 与 fast+长任务写 warn", async () => {
+  assert.deepEqual(DEFAULT_WORKFLOW_BUDGET, {
+    tokens: { soft: 250000, hard: 500000 },
+    agentLaunches: { soft: 6, hard: 12 },
+    durationMs: { soft: 1800000, hard: 3600000 },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "wf-warn-"));
+  const { ctx } = fakeContext(
+    [
+      { bot: "troubleshooter", value: diagnose },
+      { bot: "qa", value: verifyPass },
+      { bot: "code-reviewer", value: reviewPass },
+    ],
+    dir,
+  );
+  const longTask = "需求描述".repeat(200);
+  const result = await fixFlow.run({ task: longTask, maxRounds: 1, mode: "fast", timeoutMs: 600000 }, ctx);
+  assert.equal(result.ok, true);
+  const history = result.history.join("\n");
+  assert.match(history, /warn: timeoutMs=600000 > 300000/);
+  assert.match(history, /warn: fast 模式跳过调研/);
 });

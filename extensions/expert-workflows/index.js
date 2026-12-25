@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.19.1";
+export const WORKFLOW_VERSION = "0.20.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -123,7 +123,7 @@ export function readProjectDefaults(cwd, options = {}) {
   if (typeof raw.parallel === "boolean") defaults.parallel = raw.parallel;
   if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
   if (["never", "pre-fix", "final", "both"].includes(raw.approval)) defaults.approval = raw.approval;
-  if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 7200000) defaults.timeoutMs = raw.timeoutMs;
+  if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 600000) defaults.timeoutMs = raw.timeoutMs;
   if (["auto", "on", "off"].includes(raw.revertRed)) defaults.revertRed = raw.revertRed;
   if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
     const models = {};
@@ -175,8 +175,7 @@ export function parseBotMarkdown(text) {
   return { body, tools, hasTools };
 }
 
-/** 查找 bot 文件；项目级优先于全局（仅已信任项目才允许项目级覆盖）。 */
-export function resolveBotFile(name, context) {
+function botSearchDirs(context = {}) {
   const dirs = [];
   if (context.projectTrusted === true) {
     for (const root of [context.projectCwd, context.cwd]) {
@@ -184,7 +183,29 @@ export function resolveBotFile(name, context) {
     }
   }
   if (context.agentDir) dirs.push(join(context.agentDir, "agents"));
-  for (const dir of [...new Set(dirs)]) {
+  return [...new Set(dirs)];
+}
+
+/** 列出当前上下文可用的 agent bot 名（项目级 + 全局，去重排序）。 */
+export function listAvailableBots(context = {}) {
+  const names = new Set();
+  for (const dir of botSearchDirs(context)) {
+    let entries;
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (typeof entry === "string" && entry.endsWith(".md")) names.add(entry.slice(0, -3));
+    }
+  }
+  return [...names].sort();
+}
+
+/** 查找 bot 文件；项目级优先于全局（仅已信任项目才允许项目级覆盖）。 */
+export function resolveBotFile(name, context) {
+  for (const dir of botSearchDirs(context)) {
     const file = join(dir, `${name}.md`);
     if (existsSync(file)) return file;
   }
@@ -201,8 +222,10 @@ export function prepareAgentBot(configuration, context) {
   const bot = name.trim();
   const file = resolveBotFile(bot, context);
   if (file === undefined) {
+    const available = listAvailableBots(context);
     throw new Error(
-      `Unknown agentBot "${bot}": no ${bot}.md under .pi/agents or ${join(context.agentDir ?? "<agentDir>", "agents")}`,
+      `Unknown agentBot "${bot}": no ${bot}.md under .pi/agents or ${join(context.agentDir ?? "<agentDir>", "agents")}; ` +
+        (available.length > 0 ? `available: ${available.join(", ")}` : "available: (none)"),
     );
   }
   const { body, tools, hasTools } = parseBotMarkdown(readFileSync(file, "utf8"));
@@ -892,15 +915,29 @@ ${reviewPromptRules}`;
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_WORKFLOW_BUDGET = {
-  tokens: { soft: 400000, hard: 800000 },
-  agentLaunches: { soft: 10, hard: 20 },
-  durationMs: { soft: 3600000, hard: 7200000 },
+  tokens: { soft: 250000, hard: 500000 },
+  agentLaunches: { soft: 6, hard: 12 },
+  durationMs: { soft: 1800000, hard: 3600000 },
 };
 
 /** 只对 fixFlow/featureFlow/nativePipelineFlow 的调用注入默认预算；调用方已传 budget 或非这三条流程→不动。 */
-export function injectDefaultBudget(input) {
+/** 读取 workflow 的真实脚本源码（inline script 或 scriptPath 相对 cwd 读文件）。 */
+function workflowSource(input, cwd = process.cwd()) {
+  if (!input || typeof input !== "object") return "";
+  if (typeof input.script === "string" && input.script) return input.script;
+  const rawPath = typeof input.scriptPath === "string" ? input.scriptPath.trim() : "";
+  if (!rawPath) return "";
+  try {
+    const file = isAbsolute(rawPath) ? rawPath : join(cwd, rawPath);
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+export function injectDefaultBudget(input, cwd) {
   if (!input || typeof input !== "object" || input.budget !== undefined) return undefined;
-  const script = typeof input.script === "string" ? input.script : "";
+  const script = workflowSource(input, cwd);
   if (!/\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(script)) return undefined;
   input.budget = structuredClone(DEFAULT_WORKFLOW_BUDGET);
   return input.budget;
@@ -1135,10 +1172,12 @@ function guardedFlowResult(flowName, input, line) {
 }
 
 /** 恢复保护：tool_call 钩子把当前 IMPLEMENTATION 写进 args.__implementation；resume 回放旧 args 时源码版本变了直接拒绝。 */
-export function stampResumeGuard(input) {
+export function stampResumeGuard(input, cwd) {
   if (!input || typeof input !== "object") return;
-  const script = typeof input.script === "string" ? input.script : "";
-  if (!/\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(script)) return;
+  const source = workflowSource(input, cwd);
+  const hasScriptPath = typeof input.scriptPath === "string" && input.scriptPath.trim() !== "";
+  const touchesFixedFlow = /\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(source);
+  if (!touchesFixedFlow && !hasScriptPath) return;
   const args = input.args;
   if (args && typeof args === "object" && !Array.isArray(args)) {
     input.args = { ...args, __implementation: IMPLEMENTATION };
@@ -1287,7 +1326,7 @@ export const fixFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
-      timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 600000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
       __implementation: { type: "string" },
     },
@@ -1376,9 +1415,15 @@ export const fixFlow = {
       maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
       const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
       const mode = input.mode ?? "auto";
+      if (mode === "fast" && String(input.task ?? "").length > 600) {
+        history.push("warn: fast 模式跳过调研，任务描述较长（>600 字）可能过大；建议 mode:auto/full 并拆分任务");
+      }
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
+      if (nodeTimeoutMs > NODE_TIMEOUT_MS) {
+        history.push(`warn: timeoutMs=${nodeTimeoutMs} > 300000：单节点长跑易失控，优先拆分任务而不是调大超时`);
+      }
       const approvalMode = input.approval ?? defaults.approval ?? "never";
       const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
@@ -1411,7 +1456,9 @@ export const fixFlow = {
 要求：
 1. 用最小改动修掉根因，不做无关重构，不顺手改格式或相邻代码。
 2. 只改必要文件；**禁止修改测试文件、测试控制文件（package.json 等）与 .pi/ 配置**（被改动会被门禁直接判失败）。
-3. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
+3. 开工前先判断范围：如果包含多个独立子目标/多文件批量改动/需要全量测试或全量渲染，不要一口气全做；只完成当前最小可验证闭环，并在回复中列出剩余拆分。
+4. 实现阶段只跑最小定向测试/构建；单条 shell 命令预计超过 120 秒或需要全量渲染/全量验收时不要执行，直接交给宿主/后续任务。
+5. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
           {
             task: input.task,
             extra,
@@ -1814,7 +1861,7 @@ export const featureFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
-      timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 600000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
       __implementation: { type: "string" },
     },
@@ -1907,9 +1954,15 @@ export const featureFlow = {
       const verifyCommand = input.verifyCommand ?? defaults.verifyCommand;
       const ui = input.ui ?? defaults.ui ?? false;
       const mode = input.mode ?? "auto";
+      if (mode === "fast" && String(input.task ?? "").length > 600) {
+        history.push("warn: fast 模式跳过调研，任务描述较长（>600 字）可能过大；建议 mode:auto/full 并拆分任务");
+      }
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
       const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
+      if (nodeTimeoutMs > NODE_TIMEOUT_MS) {
+        history.push(`warn: timeoutMs=${nodeTimeoutMs} > 300000：单节点长跑易失控，优先拆分任务而不是调大超时`);
+      }
       const approvalMode = input.approval ?? defaults.approval ?? "never";
       const revertRedMode = input.revertRed ?? defaults.revertRed ?? "auto";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
@@ -1944,7 +1997,8 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 3. 找出可运行的测试入口与命令，区分最小定向命令与宿主全量验收命令。
 4. 列出风险与需要确认的开放问题，不确定的写进 openQuestions。
 5. 检索范围限定在相关模块/文件；禁止全仓逐文件扫描或重复 grep，先读已有决策/计划/差异文件。
-6. 只有阻塞且无法自行解决（缺关键权限/凭据/环境）才写 blocked（会立即终止流程）；需要人工确认但不阻塞的写 needsHuman。`;
+6. 只有阻塞且无法自行解决（缺关键权限/凭据/环境）才写 blocked（会立即终止流程）；需要人工确认但不阻塞的写 needsHuman。
+7. 如果需求明显超出单节点（多个独立子系统/批量多页资产/需要全量渲染或全量验收），在 openQuestions 中给出拆分建议与推荐执行顺序。`;
         const researchOptions = {
           label: "Research",
           agentBot: "researcher",
@@ -2036,9 +2090,10 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
 要求：
 1. 在现有代码结构与约定内实现需求，复用已有模式，不做无关重构。
 2. 只改必要文件；需要新增或更新测试时一并补上（测试要能真正覆盖新行为，revert-red 门禁会回退实现验证测试是否有效）。
-3. 迭代阶段只跑最小定向测试/构建；禁止在实现阶段反复运行全量测试、全量渲染或宿主 verifyCommand（需求文本里的全量验收由宿主/QA 统一执行一次）。
-4. 合并重复 shell 命令，不做无关的大规模批处理；遇到缺盘/缺素材等环境限制立即记录风险并走最简可验证路径，不要长时间硬扛 workaround。
-5. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
+3. 迭代阶段只跑最小定向测试/构建；禁止在实现阶段反复运行全量测试、全量渲染（如全页 gate/xcodebuild/check.sh --full）或宿主 verifyCommand（全量验收由宿主/QA 统一执行一次）。
+4. 单条 shell 命令预计超过 120 秒或需要全量渲染/全量验收时不要自己执行，直接说明交给宿主/后续任务；遇到缺盘/缺素材等环境限制立即记录风险并走最简可验证路径，不要长时间硬扛 workaround。
+5. 任务过大（>3 个独立子目标、多页批量资产、多种全量验收）时不要硬扛：只完成当前最小可验证子任务，在回复中写清剩余拆分与下一步。
+6. 回复里说明：改动了哪些文件、每处改动的理由、还剩什么风险。`,
               {
                 cwd,
                 task: input.task,
@@ -2725,10 +2780,10 @@ export const expertWorkflowsExtension = {
 /** 预算兜底：调用方漏传 budget 时给三条固定流程注入默认预算（P0）。 */
 export function registerBudgetHook(pi) {
   if (!pi || typeof pi.on !== "function") return;
-  pi.on("tool_call", async (event) => {
+  pi.on("tool_call", async (event, ctx) => {
     if (event?.toolName !== "workflow") return undefined;
-    injectDefaultBudget(event.input);
-    stampResumeGuard(event.input);
+    injectDefaultBudget(event.input, ctx?.cwd);
+    stampResumeGuard(event.input, ctx?.cwd);
     return undefined;
   });
 }

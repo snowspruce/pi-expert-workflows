@@ -60,17 +60,17 @@ featureFlow:
 | `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`，值必须是引擎格式 `provider/model:thinking`（如 `"deepseek/deepseek-v4-pro:high"`、`"deepseek/deepseek-flash:off"`）。A/B 实测 `feature-order-state-machine`：默认 flash engineer 2 轮 $0.043；换 `deepseek/deepseek-v4-pro:high` 1 轮通过但 $0.080（+84% 成本）；本地 `sushi/qwen4:off` 需配合调大 `timeoutMs` 且去 skill 目录（0.13.0 `skills:["!*"]` 后 systemPrompt 75k→~9k 字符），实测 2/2 通过但 fix 4.4 分钟、feature 13.2 分钟（见下方「本地模型离线验证」） |
 | `isolate` | `true` | 在 `withWorktree` 隔离 worktree 里跑整个流程，`ok` 才把改动应用回主工作区（`result.worktree = {path, branch, applied}`；失败时改动留在 worktree 不污染主线）；非 git 或工作区不干净时自动回退 in-place 并在 history 记录 |
 | `parallel` | `false` | 只读节点并行扇出：featureFlow 调研拆「代码/风险」双视角、审查拆「correctness/tests」双视角并合并。实测小任务成本 +70%（$0.020→$0.038）而耗时无改善（47s→64s），故默认关，难任务/跨模块任务再显式开 |
-| `timeoutMs` | `300000` | 单节点超时（60s~2h）；本地慢模型（如 `sushi/qwen4`）建议调到 `600000`（实测 qwen4 prefill ~450 tok/s 且服务端 `--prefix-cache-disk` 未生效：同前缀两次请求 `cached_tokens` 仍为 0、耗时 14.6s vs 14.0s；默认 300s 会 `Agent attempt timed out`）；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
+| `timeoutMs` | `300000` | 单节点超时（60s~600000=10min，硬上限 10 分钟；`>300000` 会写 warn 提示拆任务，不允许用调大超时绕过拆分）；本地慢模型（如 `sushi/qwen4`）可用 `600000`；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
 | `revertRed` | `"auto"` | `auto` / `on` / `off`：`runMachineChecks` 每轮默认会跑 gate + revert-red sanity + revert-red 共 3 次 `verifyCommand`；`auto` 下若单次 gate 耗时 ≥ 120s（`PI_WORKFLOW_HEAVY_GATE_MS` 可覆盖）自动跳过 revert-red 并在 history 写 warn（`revertRed:"on"` 可对慢门禁强制证明）；`off` 只跑 1 次 gate。`checks` 新增 `shellCalls` / `shellMs` / `verifyRuns` 统计宿主 shell 调用，`gate.durationMs` 记录门禁耗时 |
 | `approval` | `"never"` | 流程内人工审批门（引擎 `checkpoint`）：`pre-fix`（写入前）、`final`（改动完成后应用前）、`both`、`never`。需要 UI 或有 `workflow_respond` 的会话；拒绝即返回 `ok:false`，worktree 隔离下改动不会应用回主工作区 |
 
-预算兜底：扩展注册了 `workflow` tool_call 钩子，调用方漏传 `budget` 时自动注入默认值（tokens soft 400k / hard 800k、agentLaunches soft 10 / hard 20、durationMs soft 1h / hard 2h），只作用于 `fixFlow` / `featureFlow` / `nativePipelineFlow`。
+预算兜底：扩展注册了 `workflow` tool_call 钩子，调用方漏传 `budget` 时自动注入默认值（tokens soft 250k / hard 500k、agentLaunches soft 6 / hard 12、durationMs soft 30min / hard 1h），只作用于 `fixFlow` / `featureFlow` / `nativePipelineFlow` 的 inline script 或指向固定流程的 `scriptPath`。
 
 `mode`：`auto`（默认）/ `fast` / `full`。fixFlow 的 auto 在有 `verifyCommand` 时先走 fast（无 diagnose/qa 节点），失败时先**把非测试文件回滚到基线**再升级全流程（避免诊断看到半修代码）；featureFlow 的 fast 跳过调研。`fast` 没有 `verifyCommand` 时强制降级 `full` 并记 history，`output.mode` 是实际走的路径。
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.19.1`，形如 `0.19.1+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.20.0`，形如 `0.20.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -120,6 +120,31 @@ featureFlow:
 - frontmatter `tools:` 作为工具白名单（调用方未显式传 `tools` / `excludeTools` 时才生效）
 - 找不到 bot 文件直接报错，不静默降级
 
+## 动态 workflow（非固定模板任务）
+
+固定 workflow 只有 3 条：`fixFlow` / `featureFlow` / `nativePipelineFlow`。任务不在这三条里时**不要硬套模板**，按决策树：
+
+1. 只是调 tool / skill / MCP，或改 ≤3 文件无跨模块契约 → 主线直接做；
+2. 单次独立委派 → `subagent` / `subagents_run`；
+3. 其余需要多 agent 编排/隔离/确定性循环 → 动态 workflow 脚本（inline `script` 或保存为文件用 `scriptPath`）。
+
+配套文件（本仓库为源）：
+
+- `skills/workflow-authoring/SKILL.md`：动态 workflow 编写/保存指引（引擎约束、bot 选择、预算、模式示例）
+- `prompts/workflow.md`：`/workflow <任务>` 命令模板
+- `workflows/*.js`：4 个参数化保存脚本示例（`fanout-audit` / `batch-migrate` / `research-synthesize` / `fix-until-green`）
+
+安装到本机：
+
+```sh
+mkdir -p ~/.pi/agent/skills ~/.pi/agent/prompts ~/.pi/agent/workflows
+ln -sfn "$PWD/skills/workflow-authoring" ~/.pi/agent/skills/workflow-authoring
+cp prompts/*.md ~/.pi/agent/prompts/
+cp workflows/*.js ~/.pi/agent/workflows/
+```
+
+动态脚本可直接使用任意已定义 bot（`agentBot: "<name>"`）或省略 `agentBot` 用默认子 agent；未知 bot 报错会用 `listAvailableBots` 列出可用 bots。`scriptPath` 相对会话 cwd 解析；保存脚本在 launch 时读一次并内联持久化。`scriptPath` 指向固定流程时会像 inline script 一样注入默认 `budget` 与 `args.__implementation` resume 戳；纯动态脚本不注入默认预算，调用时显式传 `budget`（但仍打 resume 戳）。
+
 ## 已知边界
 
 - 子 agent 的工具上限继承父会话：父会话用 `--tools` 收窄过工具时，workflow 子 agent 也只剩 `workflow_result`，整条链路会失败。
@@ -129,6 +154,7 @@ featureFlow:
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
+- 0.20.0 动态 workflow 与防失控：`scriptPath` 支持默认预算/resume 戳、未知 bot 报错列可用 bot（`listAvailableBots`）；`timeoutMs` 上限收紧到 600000 且 >300000 写 warn、默认预算收紧到 250k/500k tokens 与 6/12 launches；engineer/research prompt 与 `/fix` `/feature` 模板加入任务拆分前置检查、禁止实现阶段跑 >120s 全量渲染/测试/verifyCommand；新增 `skills/workflow-authoring`、`/workflow` 命令、`workflows/*.js` 保存脚本示例。
 - 0.19.0 质量与运营：节点输出统一支持 `needsHuman`（需人工确认但不阻塞，流程汇总进 `result.needsHuman`）、diagnose/research 支持 `blocked`（严重阻塞立即终止并交人工）；eval 记录子 agent 自身工具调用统计（`agentToolCalls`/`agentBashCalls`/`agentBashDuplicate`，从 agent session jsonl 统计）；eval 超时/收到 SIGTERM 时按进程组 SIGKILL 清理 pi 子进程并清理 `.partial`；新增 `.github/workflows/eval.yml` nightly/手动 eval（配置 `DEEPSEEK_API_KEY` secret 后自动跑，未配置则跳过）；补齐仓库内 6 个专家 bot 便于 CI 复现。
 - 0.18.0 生产级加固：`nativePipelineFlow` 默认同样走 `runWithIsolation`（新增 `isolate` 入参，`ok` 才应用改动回主工作区，失败留在 worktree）；同仓库并发互斥锁（`~/.pi/agent/workflow-locks/<cwd哈希>.lock`，存活 pid 持锁直接拒绝并发并返回 `ok:false` + `lock:` history，死 pid 残留锁自动回收，`PI_WORKFLOW_LOCK_DIR` 可覆盖）；resume 版本保护（`tool_call` 钩子把 `IMPLEMENTATION` 写入 `args.__implementation`，resume 旧 args 时版本不匹配直接拒绝，避免 journal 回放旧源码结果；不经过 `args` 的手写 script 或 0.18 之前的旧 run 不受保护）。
 - revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
@@ -139,7 +165,7 @@ featureFlow:
 ## 测试
 
 ```sh
-npm test        # 快速单测（89 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（93 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 
