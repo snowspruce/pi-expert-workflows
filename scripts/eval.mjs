@@ -170,11 +170,98 @@ function readJson(path, fallback) {
   }
 }
 
-/** 异步跑 pi（spawn 才能让 --concurrency 真正并行；超时用 SIGKILL）。 */
+/** 统计子 agent 自身工具调用（从 run state 的 agentSessions 对应 session jsonl 解析）。 */
+function scanAgentToolStats(runDir) {
+  const state = readJson(join(runDir, "state.json"), {});
+  let agentToolCalls = 0;
+  let agentBashCalls = 0;
+  let agentBashDuplicate = 0;
+  const seen = new Map();
+  for (const ref of state.agentSessions ?? []) {
+    const file = ref?.locator?.sessionFile;
+    if (typeof file !== "string" || !file) continue;
+    let raw;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const content = entry?.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const block of content) {
+        if (block?.type !== "toolCall" || typeof block.name !== "string") continue;
+        agentToolCalls += 1;
+        if (block.name !== "bash") continue;
+        agentBashCalls += 1;
+        const cmd = String(block.arguments?.command ?? block.arguments?.cmd ?? "").trim();
+        if (!cmd) continue;
+        const count = (seen.get(cmd) ?? 0) + 1;
+        seen.set(cmd, count);
+        if (count === 2) agentBashDuplicate += 1;
+      }
+    }
+  }
+  return { agentToolCalls, agentBashCalls, agentBashDuplicate };
+}
+
+const activeChildren = new Set();
+
+/** 杀掉 pi 及其子进程组（workflow 会再 spawn 子 agent 进程，单独 kill 父进程会留下孤儿）。 */
+function killChildTree(child, signal = "SIGKILL") {
+  if (!child || !child.pid) return;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // 进程组可能已退出
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // 已退出
+  }
+}
+
+let signalHandlersInstalled = false;
+function installSignalCleanup() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  const handle = (signal) => {
+    for (const child of activeChildren) killChildTree(child);
+    try {
+      cleanupPartial();
+    } catch {
+      // ignore
+    }
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGINT", () => handle("SIGINT"));
+  process.on("SIGTERM", () => handle("SIGTERM"));
+  process.on("SIGHUP", () => handle("SIGHUP"));
+}
+
+/** 异步跑 pi（spawn 才能让 --concurrency 真正并行；超时杀整个进程组）。 */
 function runPi(prompt, cwd, timeout) {
+  installSignalCleanup();
   return new Promise((resolve) => {
     // stdin 必须 ignore：spawn 默认给 stdin 一个 pipe，pi -p 会等 stdin EOF 而挂住
-    const child = spawn("pi", ["-p", "--no-session", prompt], { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    // detached: true 让 pi 及其子 agent 落到独立进程组，超时/取消时可以整组 SIGKILL。
+    const child = spawn("pi", ["-p", "--no-session", prompt], {
+      cwd,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    activeChildren.add(child);
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -183,11 +270,12 @@ function runPi(prompt, cwd, timeout) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      activeChildren.delete(child);
       resolve({ ...result, stdout, stderr, timedOut });
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      killChildTree(child, "SIGKILL");
     }, timeout);
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -239,6 +327,9 @@ async function runAttempt(caseDef) {
       gateExitCode: null,
       checks: null,
       implementation: null,
+      agentToolCalls: null,
+      agentBashCalls: null,
+      agentBashDuplicate: null,
       history: [],
       timedOut: Boolean(timedOut),
       error: `${spawnMissing ? "找不到 pi 可执行文件（PATH 里没有 pi）" : timedOut ? `attempt 超时（>${Math.round(timeoutMs / 1000)}s，已 SIGKILL）` : `未找到 run 记录（pi exit=${piRun?.status}）`}。stderr/stdout:\n${(piRun?.stderr || piRun?.stdout || "").slice(-1500)}`,
@@ -246,6 +337,7 @@ async function runAttempt(caseDef) {
   } else {
     const result = readJson(join(runDir, "result.json"), undefined);
     const summary = readJson(join(runDir, "summary.json"), {});
+    const toolStats = scanAgentToolStats(runDir);
     const ok = result?.ok ?? null;
     // 负例（expectOk=false）必须是真的被门禁拦住，而不是崩溃/超时/审批失败导致的 ok=false
     const gateFailed = (result?.gate?.exitCode ?? 0) !== 0;
@@ -263,6 +355,7 @@ async function runAttempt(caseDef) {
       gateExitCode: result?.gate?.exitCode ?? null,
       checks: result?.checks ?? null,
       implementation: result?.implementation ?? null,
+      ...toolStats,
       worktree: result?.worktree ?? null,
       history: result?.history ?? [],
       runId: runDir.split("/").at(-1),
@@ -302,6 +395,9 @@ function aggregateCase(caseDef, attempts) {
     avgCostUsd: avg("costUsd") === null ? null : Number(avg("costUsd").toFixed(4)),
     medianCostUsd: median(done.map((a) => a.costUsd)),
     avgDurationMs: avg("durationMs") === null ? null : Math.round(avg("durationMs")),
+    avgAgentToolCalls: avg("agentToolCalls") === null ? null : Math.round(avg("agentToolCalls")),
+    avgAgentBashCalls: avg("agentBashCalls") === null ? null : Math.round(avg("agentBashCalls")),
+    avgAgentBashDuplicate: avg("agentBashDuplicate") === null ? null : Math.round(avg("agentBashDuplicate")),
     modes: [...new Set(done.map((a) => a.mode).filter(Boolean))],
     implementations: [...new Set(done.map((a) => a.implementation).filter(Boolean))],
     attemptsDetail: attempts,
@@ -337,6 +433,9 @@ function summarize(cases) {
     avgShellCalls: checkAvg("shellCalls"),
     avgShellMs: checkAvg("shellMs"),
     avgVerifyRuns: checkAvg("verifyRuns"),
+    avgAgentToolCalls: Math.round(avg("agentToolCalls")),
+    avgAgentBashCalls: Math.round(avg("agentBashCalls")),
+    avgAgentBashDuplicate: Math.round(avg("agentBashDuplicate")),
     totalCostUsd: Number(totalCost.toFixed(4)),
   };
 }

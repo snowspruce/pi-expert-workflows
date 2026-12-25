@@ -1,0 +1,64 @@
+name: eval
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每天 UTC 18:00（北京时间 02:00）跑 nightly 金标回归
+    - cron: "0 18 * * *"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+      - run: npm ci
+
+      - name: Check DeepSeek credential
+        id: creds
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ -n "$DEEPSEEK_API_KEY" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DEEPSEEK_API_KEY secret 未配置，跳过 nightly eval（配置 secret 后自动启用）"
+          fi
+
+      - name: Setup Pi, bots, extension and auth
+        if: steps.creds.outputs.run == 'true'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          npm install -g @earendil-works/pi-coding-agent@1.11.0
+          mkdir -p "$HOME/.pi/agent/agents" "$HOME/.pi/agent/extensions" "$HOME/.pi/agent/npm"
+          cp agents/*.md "$HOME/.pi/agent/agents/"
+          ln -sfn "$GITHUB_WORKSPACE/extensions/expert-workflows" "$HOME/.pi/agent/extensions/expert-workflows"
+          npm install --prefix "$HOME/.pi/agent/npm" --no-audit --no-fund pi-extensible-workflows
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = path.join(process.env.HOME, ".pi", "agent");
+            fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({ deepseek: { type: "api_key", key: process.env.DEEPSEEK_API_KEY } }, null, 2));
+            fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash", packages: ["npm:pi-extensible-workflows"] }, null, 2));
+          '
+
+      - name: Run eval regression
+        if: steps.creds.outputs.run == 'true'
+        run: node scripts/eval.mjs --repeat=1 --concurrency=2 --timeout=600000
+
+      - name: Upload eval runs
+        if: always() && steps.creds.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-runs
+          path: evals/runs/*.json
+          retention-days: 14
