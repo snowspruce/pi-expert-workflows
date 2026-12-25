@@ -301,9 +301,12 @@ async function runAttempt(caseDef) {
     ...(caseDef.args ?? {}),
     ...overrideArgs,
   };
+  const scriptSource = typeof caseDef.script === "string"
+    ? caseDef.script
+    : `return await ${caseDef.workflow}(args)`;
   const prompt =
     `用 workflow 工具以 foreground: true 运行一次 workflow。` +
-    `script 写 "return await ${caseDef.workflow}(args)"，name 写 "eval-${caseDef.id}"，` +
+    `script 写 ${JSON.stringify(scriptSource)}，name 写 "eval-${caseDef.id}"，` +
     `args 写 ${JSON.stringify(workflowArgs)}。` +
     `跑完后只回复 DONE，不要自己改代码，不要解释。`;
 

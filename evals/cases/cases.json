@@ -192,5 +192,30 @@
 		"workflow": "fixFlow",
 		"expectOk": true,
 		"task": "src/stock.js 的 reserve 直接改了调用方传入的 stock 对象，导致 src/order.js 的 placeOrder 在库存不足抛错后原始库存已被扣减；要求：库存不足抛错误信息含 insufficient stock 的错误，且原始 stock 对象保持不变；未存在的商品按 0 库存处理。"
+	},
+	{
+		"id": "fix-go-off-by-one",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "sum.go 的 Sum() 对切片少了最后一个元素（Sum([]int{1,2,3}) 返回 3）。修复它。",
+		"args": {
+			"verifyCommand": "go test ./..."
+		}
+	},
+	{
+		"id": "feature-python-words",
+		"workflow": "featureFlow",
+		"expectOk": true,
+		"task": "实现 words.py 的 title_words(text)：按空白切分，每个词首字母大写其余小写，以单空格连接；空字符串或全空白返回空字符串。",
+		"args": {
+			"verifyCommand": "python3 -m unittest discover -s . -p 'test_*.py'"
+		}
+	},
+	{
+		"id": "dynamic-single-agent",
+		"workflow": "dynamic",
+		"script": "const answer = await agent(\"读取 note.txt 并回答 value 是多少，只回复数字\", { timeoutMs: 120000 }); return { ok: String(answer).trim().includes(\"42\"), answer };",
+		"expectOk": true,
+		"task": "读取 note.txt 并回答 value 是多少（动态 workflow 验证）"
 	}
 ]

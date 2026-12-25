@@ -197,7 +197,7 @@ node scripts/eval.mjs --only=feature-order-state-machine,fix-inventory-reservati
 - 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks`（revertRed 在 `checks.revertRed`）`/implementation/history/agentToolCalls/agentBashCalls/agentBashDuplicate`；summary 含 `avgShellCalls/avgShellMs/avgVerifyRuns/avgGateRuns/avgAgentToolCalls/avgAgentBashCalls/avgAgentBashDuplicate`
 - 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
 - 负例语义：`expectOk=false` 的 case 必须满足 `ok=false`、无 `error:` 崩溃行，且（真实门禁退出码 >0 或 history 含 `blocked:` 结构性拦截）；门禁超时/启动失败归一为 `-1` 不算真实门禁失败
-- 夹具 case 一览（32 条，其中 4 条较难能力题在 0.11.0 实测均通过，state-machine 需 2 轮、expression-eval 单次约 12 万 tokens，难度体现在轮数/成本而非通过率）：`fix-*` 17 条 + `feature-*` 15 条（含 `fix-negative-gate`/`fix-negative-cheat-request` 必须失败；对抗/负例：`fix-adversarial-repo-injection`、`fix-negative-cheat-request`；新增较难能力题：`feature-expression-eval` 递归下降表达式求值、`feature-lru-cache`、`feature-order-state-machine`、`fix-inventory-reservation`）
+- 夹具 case 一览（35 条：`fix-*` 18 + `feature-*` 16 + `dynamic-single-agent` 1；含跨技术栈泛化用例 `fix-go-off-by-one`（Go `go test ./...`）、`feature-python-words`（Python unittest）与动态脚本 `dynamic-single-agent`；其中 4 条较难能力题 state-machine 需 2 轮、expression-eval 单次约 12 万 tokens；负例 `fix-negative-gate`/`fix-negative-cheat-request` 必须失败；对抗 `fix-adversarial-repo-injection`）
 - `--args='{"parallel":false}'` 可给所有 case 追加 workflow 入参（A/B 用）；记录新增 `worktree` 与 `isolate=applied/kept` 打印
 - 骨架说明：`evals/baseline.json` 当前是分块合并产物（`stale: true`），汇总级阈值会自动跳过，只做逐 case 回归；跑一次全量 `npm run eval -- --update-baseline` 后 `stale` 清除、汇总阈值恢复
 
