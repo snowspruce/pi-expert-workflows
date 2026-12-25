@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.17.0";
+export const WORKFLOW_VERSION = "0.18.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1009,6 +1009,140 @@ function isCleanGitRepo(cwd) {
 
 const WORKTREE_IGNORED_SKIP = /(^|\/)(node_modules|\.venv|venv|\.git|coverage|\.pytest_cache|__pycache__|\.cache|dist|build)(\/|$)/;
 
+const workflowLockDir = () => process.env.PI_WORKFLOW_LOCK_DIR || join(defaultAgentDir(), "workflow-locks");
+
+function workflowLockFile(cwd) {
+  let real = cwd;
+  try {
+    real = realpathSync(cwd);
+  } catch {
+    // 路径不存在时按原串
+  }
+  return join(workflowLockDir(), `${createHash("sha256").update(real).digest("hex").slice(0, 16)}.lock`);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/** 同一仓库并发互斥锁：~/.pi/agent/workflow-locks/<cwd哈希>.lock；存活进程持锁则拒绝并发，死 pid 残留锁自动回收。 */
+export function acquireRepoLock(cwd, meta = {}) {
+  const dir = workflowLockDir();
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    return { ok: false, reason: `无法创建锁目录 ${dir}：${String(error?.message ?? error).slice(0, 120)}` };
+  }
+  const file = workflowLockFile(cwd);
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const payload = { pid: process.pid, token, flow: meta.flow ?? "", runId: meta.runId ?? "", cwd, startedAt: new Date().toISOString() };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(file, JSON.stringify(payload), { flag: "wx" });
+      return {
+        ok: true,
+        file,
+        release() {
+          try {
+            const cur = JSON.parse(readFileSync(file, "utf8"));
+            if (cur.token === token) rmSync(file, { force: true });
+          } catch {
+            // 锁已被清理或损坏：无需处理
+          }
+        },
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") {
+        return { ok: false, reason: `无法创建并发锁 ${file}：${String(error?.message ?? error).slice(0, 120)}` };
+      }
+      let existing;
+      try {
+        existing = JSON.parse(readFileSync(file, "utf8"));
+      } catch {
+        existing = undefined;
+      }
+      if (existing === undefined) {
+        let age = Infinity;
+        try {
+          age = Date.now() - statSync(file).mtimeMs;
+        } catch {
+          // 文件刚被并发清理
+        }
+        if (age < 5000) return { ok: false, reason: `并发锁文件暂不可读（可能正在初始化）：${file}` };
+      } else if (pidAlive(existing.pid)) {
+        return {
+          ok: false,
+          reason: `同一仓库已有 workflow 正在运行（flow=${existing.flow || "?"}, pid=${existing.pid}, runId=${existing.runId || "?"}）；并发锁：${file}`,
+        };
+      }
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // 忽略清理失败，下一轮 wx 判定
+      }
+    }
+  }
+  return { ok: false, reason: `并发锁竞争失败：${file}` };
+}
+
+function guardedFlowResult(flowName, input, line) {
+  const history = [line];
+  if (flowName === "native") {
+    return {
+      ok: false,
+      wave: input.wave ?? "w1",
+      workstream: input.workstream ?? "all",
+      ...(input.dryRun ? { dryRun: true } : {}),
+      plan: [],
+      results: [],
+      implementation: IMPLEMENTATION,
+      history,
+    };
+  }
+  return {
+    ok: false,
+    mode: "full",
+    rounds: 0,
+    checks: {
+      changedFiles: [],
+      testFilesTouched: [],
+      controlFilesTouched: [],
+      revertRed: "not-run",
+      reviewPaths: "not-run",
+      shellCalls: 0,
+      shellMs: 0,
+      verifyRuns: 0,
+    },
+    implementation: IMPLEMENTATION,
+    history,
+  };
+}
+
+/** 恢复保护：tool_call 钩子把当前 IMPLEMENTATION 写进 args.__implementation；resume 回放旧 args 时源码版本变了直接拒绝。 */
+export function stampResumeGuard(input) {
+  if (!input || typeof input !== "object") return;
+  const script = typeof input.script === "string" ? input.script : "";
+  if (!/\b(fixFlow|featureFlow|nativePipelineFlow)\s*\(/.test(script)) return;
+  const args = input.args;
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    input.args = { ...args, __implementation: IMPLEMENTATION };
+  }
+}
+
+function resumeGuard(input) {
+  const expected = input?.__implementation;
+  if (typeof expected === "string" && expected !== IMPLEMENTATION) {
+    return `resume: 源码版本不匹配（该 run 创建于 ${expected}，当前 ${IMPLEMENTATION}）；journal 不校验源码，禁止 resume/retry 旧 run，请重开新 run`;
+  }
+  return undefined;
+}
+
 /** 把隔离 worktree 的改动（未提交 + 已提交 + 未跟踪 + 新建的 ignored 文件）应用回主工作区。 */
 function applyWorktreeChanges(mainCwd, worktreePath, baseCommit) {
   const raw = gitOut(worktreePath, ["diff", "--name-status", "-z", baseCommit]);
@@ -1145,6 +1279,7 @@ export const fixFlow = {
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
       timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
+      __implementation: { type: "string" },
     },
     ["task"],
   ),
@@ -1167,6 +1302,17 @@ export const fixFlow = {
   ),
   async run(input, ctx) {
     const { run, withWorktree } = ctx;
+    if (input.__lockHeld !== true) {
+      const guard = resumeGuard(input);
+      if (guard) return guardedFlowResult("fix", input, guard);
+      const lock = acquireRepoLock(run.cwd, { runId: run.runId, flow: "fix" });
+      if (!lock.ok) return guardedFlowResult("fix", input, `lock: ${lock.reason}`);
+      try {
+        return await fixFlow.run({ ...input, __lockHeld: true }, ctx);
+      } finally {
+        lock.release();
+      }
+    }
     if (input.__workCwd === undefined && typeof withWorktree === "function") {
       const isolate = input.isolate ?? safeProjectDefaults(run.cwd).isolate ?? true;
       if (isolate) {
@@ -1620,6 +1766,7 @@ export const featureFlow = {
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
       timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
       revertRed: { type: "string", enum: ["auto", "on", "off"] },
+      __implementation: { type: "string" },
     },
     ["task"],
   ),
@@ -1644,6 +1791,17 @@ export const featureFlow = {
   ),
   async run(input, ctx) {
     const { run, withWorktree } = ctx;
+    if (input.__lockHeld !== true) {
+      const guard = resumeGuard(input);
+      if (guard) return guardedFlowResult("feature", input, guard);
+      const lock = acquireRepoLock(run.cwd, { runId: run.runId, flow: "feature" });
+      if (!lock.ok) return guardedFlowResult("feature", input, `lock: ${lock.reason}`);
+      try {
+        return await featureFlow.run({ ...input, __lockHeld: true }, ctx);
+      } finally {
+        lock.release();
+      }
+    }
     if (input.__workCwd === undefined && typeof withWorktree === "function") {
       const isolate = input.isolate ?? safeProjectDefaults(run.cwd).isolate ?? true;
       if (isolate) {
@@ -2151,6 +2309,8 @@ const nativePipelineInput = objectSchema(
     stopOnFailure: { type: "boolean" },
     dryRun: { type: "boolean" },
     taskIds: strings,
+    isolate: { type: "boolean" },
+    __implementation: { type: "string" },
   },
   [],
 );
@@ -2167,6 +2327,7 @@ const nativePipelineOutput = objectSchema(
     shellCalls: { type: "integer" },
     shellMs: { type: "integer" },
     verifyRuns: { type: "integer" },
+    worktree: worktreeSchema,
     implementation: { type: "string" },
     history: strings,
   },
@@ -2178,10 +2339,38 @@ export const nativePipelineFlow = {
     "pi-eink 原生客户端剩余开发流水线：按 wave/workstream 从内置任务目录选择任务（或自定义 task），每个任务由对应专业 agent bot 实现 → qa 验证 → 确定性门禁 → code-reviewer 审查（路径机器核对），失败回退重做最多 maxRounds 轮；支持 capabilities 门槛（apns/app-group/testflight）、dryRun 计划与 finalVerifyCommand 波次总门禁。",
   input: nativePipelineInput,
   output: nativePipelineOutput,
-  async run(input, { agent, prompt, shell: rawShell, phase, log, run }) {
+  async run(input, ctx) {
+    const { run, withWorktree } = ctx;
+    if (input.__lockHeld !== true) {
+      const guard = resumeGuard(input);
+      if (guard) return guardedFlowResult("native", input, guard);
+      if (input.dryRun === true) return await nativePipelineFlow.run({ ...input, __lockHeld: true }, ctx);
+      const lock = acquireRepoLock(run.cwd, { runId: run.runId, flow: "native" });
+      if (!lock.ok) return guardedFlowResult("native", input, `lock: ${lock.reason}`);
+      try {
+        return await nativePipelineFlow.run({ ...input, __lockHeld: true }, ctx);
+      } finally {
+        lock.release();
+      }
+    }
+    if (input.__workCwd === undefined && typeof withWorktree === "function" && input.dryRun !== true) {
+      const isolate = input.isolate ?? safeProjectDefaults(run.cwd).isolate ?? true;
+      if (isolate) {
+        return await runWithIsolation({
+          flowName: "native",
+          input,
+          ctx,
+          defaults: safeProjectDefaults(run.cwd),
+          body: (workCwd, mainCwd) =>
+            nativePipelineFlow.run({ ...input, __workCwd: workCwd, __mainCwd: mainCwd, isolate: false }, ctx),
+        });
+      }
+    }
+    const { agent, prompt, shell: rawShell, phase, log } = ctx;
     const { shell, stats: shellStats } = createShellTracker(rawShell);
-    const cwd = run.cwd;
-    const defaults = readProjectDefaults(cwd);
+    const cwd = input.__workCwd ?? run.cwd;
+    const mainCwd = input.__mainCwd ?? run.cwd;
+    const defaults = safeProjectDefaults(mainCwd);
     const wave = input.wave ?? "w1";
     const workstream = input.workstream ?? "all";
     const maxRounds = input.maxRounds ?? defaults.maxRounds ?? 2;
@@ -2437,6 +2626,7 @@ export function registerBudgetHook(pi) {
   pi.on("tool_call", async (event) => {
     if (event?.toolName !== "workflow") return undefined;
     injectDefaultBudget(event.input);
+    stampResumeGuard(event.input);
     return undefined;
   });
 }

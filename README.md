@@ -70,7 +70,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.17.0`，形如 `0.17.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.18.0`，形如 `0.18.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -129,6 +129,7 @@ featureFlow:
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
+- 0.18.0 生产级加固：`nativePipelineFlow` 默认同样走 `runWithIsolation`（新增 `isolate` 入参，`ok` 才应用改动回主工作区，失败留在 worktree）；同仓库并发互斥锁（`~/.pi/agent/workflow-locks/<cwd哈希>.lock`，存活 pid 持锁直接拒绝并发并返回 `ok:false` + `lock:` history，死 pid 残留锁自动回收，`PI_WORKFLOW_LOCK_DIR` 可覆盖）；resume 版本保护（`tool_call` 钩子把 `IMPLEMENTATION` 写入 `args.__implementation`，resume 旧 args 时版本不匹配直接拒绝，避免 journal 回放旧源码结果；不经过 `args` 的手写 script 或 0.18 之前的旧 run 不受保护）。
 - revert-red 预检：临时副本复现不了门禁通过（gitignore 的 `.env`、构建产物、外部服务等）→ `checks.revertRed = "unreliable: ..."` + history 里写 warn，不冒充 red-ok；`ok:true` 且 revertRed 不是 `red-ok` 时，汇报必须说明“测试覆盖未经机器证明”。
 - revert-red 在临时目录跑的是 `verifyCommand`，只对“测试能独立运行”的项目有效；依赖外部服务或数据库的项目会 `skipped`/误判，需手工确认口径。
 - **改流程后不要对旧的 failed / stopped run 做 retry / resume**：journal 按路径回放（`function/fixFlow/1`、`agent/callsite…occurrence:1`），不校验函数源码，旧节点结果会被复用。直接重开新 run。
@@ -137,7 +138,7 @@ featureFlow:
 ## 测试
 
 ```sh
-npm test        # 快速单测（81 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（85 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 

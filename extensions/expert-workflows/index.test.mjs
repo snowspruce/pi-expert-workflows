@@ -13,6 +13,8 @@ import registerExtension, {
   fixFlow,
   nativePipelineFlow,
   NATIVE_PIPELINE_TASKS,
+  acquireRepoLock,
+  stampResumeGuard,
   diffBaseline,
   isProjectTrusted,
   isTestPath,
@@ -35,6 +37,7 @@ import registerExtension, {
 } from "./index.js";
 
 // 测试自带 fixture bots，不依赖本机 ~/.pi/agent/agents（否则 CI/干净机器必红）
+process.env.PI_WORKFLOW_LOCK_DIR = mkdtempSync(join(tmpdir(), "wf-lockdir-"));
 const AGENT_DIR = mkdtempSync(join(tmpdir(), "wf-agentdir-"));
 mkdirSync(join(AGENT_DIR, "agents"), { recursive: true });
 writeFileSync(
@@ -1777,4 +1780,154 @@ test("0.17: nativePipelineFlow 记录 shell 调用统计与单任务 gateMs", as
   assert.equal(result.verifyRuns, 1);
   assert.ok(result.shellMs >= 0);
   assert.equal(typeof result.results[0].gateMs, "number");
+});
+
+// ---------------------------------------------------------------------------
+// 0.18.0 生产级缺口：并发锁 / resume 版本保护 / nativePipelineFlow worktree 隔离
+// ---------------------------------------------------------------------------
+
+test("0.18: acquireRepoLock 并发拒绝、死 pid 残留锁回收、release 释放", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wf-lock-"));
+  const first = acquireRepoLock(dir, { flow: "fix", runId: "r1" });
+  assert.equal(first.ok, true);
+  const second = acquireRepoLock(dir, { flow: "feature", runId: "r2" });
+  assert.equal(second.ok, false);
+  assert.match(second.reason, /同一仓库已有 workflow 正在运行（flow=fix, pid=/);
+  // 模拟持锁进程已死：写入死 pid 后应能回收
+  writeFileSync(first.file, JSON.stringify({ pid: 999999, token: "dead", flow: "fix", runId: "dead" }));
+  const third = acquireRepoLock(dir, { flow: "fix", runId: "r3" });
+  assert.equal(third.ok, true);
+  third.release();
+  const fourth = acquireRepoLock(dir, { flow: "fix", runId: "r4" });
+  assert.equal(fourth.ok, true);
+  fourth.release();
+  assert.equal(existsSync(fourth.file), false);
+});
+
+test("0.18: 同一仓库并发 fixFlow 被互斥锁拒绝，不会互相踩工作区", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const makeCtx = (sends) => {
+    const engineer = {
+      send: async () => {
+        sends.push(1);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        writeFileSync(join(dir, "src/a.js"), FIXED);
+        return "fixed";
+      },
+    };
+    const agent = async (text, options) => {
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => engineer;
+    return {
+      agent,
+      prompt: fakePrompt,
+      shell: async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" }),
+      phase: () => {},
+      log: () => {},
+      run: { cwd: dir, runId: "lockflow-1" },
+    };
+  };
+  const sends = [];
+  const ctx = makeCtx(sends);
+  const firstPromise = fixFlow.run({ task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, revertRed: "off" }, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const second = await fixFlow.run({ task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, revertRed: "off" }, ctx);
+  const first = await firstPromise;
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.rounds, 0);
+  assert.match(second.history.join("\n"), /^lock: 同一仓库已有 workflow 正在运行/m);
+  assert.equal(sends.length, 1, "第二个 run 不应调用 engineer");
+});
+
+test("0.18: stampResumeGuard 写入 __implementation；旧版本 args 被 resume 保护拒绝", async () => {
+  const input = { script: "return await fixFlow(args)", args: { task: "x" } };
+  stampResumeGuard(input);
+  assert.equal(input.args.__implementation, IMPLEMENTATION);
+
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  const engineer = { sends: [], send: async () => "should not run" };
+  const agent = async (text, options) => {
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = () => engineer;
+  const result = await fixFlow.run(
+    { task: "sum 少算", verifyCommand: "npm test", maxRounds: 1, __implementation: "0.0.1+deadbeef" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.rounds, 0);
+  assert.match(result.history.join("\n"), /源码版本不匹配（该 run 创建于 0\.0\.1\+deadbeef/);
+  assert.equal(engineer.sends.length, 0);
+
+  const dry = await nativePipelineFlow.run(
+    { wave: "w1", workstream: "B", dryRun: true, __implementation: "0.0.1+deadbeef" },
+    { agent, prompt: fakePrompt, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }), phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(dry.ok, false);
+  assert.match(dry.history.join("\n"), /源码版本不匹配/);
+
+  stampResumeGuard({ script: "return await reviewLoop(args)", args: { task: "x" } });
+  const unrelated = { script: "return await reviewLoop(args)", args: { task: "x" } };
+  stampResumeGuard(unrelated);
+  assert.equal(unrelated.args.__implementation, undefined);
+});
+
+test("0.18: nativePipelineFlow 默认 worktree 隔离，失败不应用改动回主工作区", async () => {
+  const dir = makeGitRepo({ "package.json": PKG, "src/a.js": BUGGY, "src/a.test.js": TEST_SRC });
+  let activeCwd = dir;
+  const withWorktree = async (name, cb) => {
+    const wt = realpathSync(mkdtempSync(join(tmpdir(), "wf-native-wt-")));
+    cpSync(dir, wt, { recursive: true });
+    const prev = activeCwd;
+    activeCwd = wt;
+    try {
+      return await cb({ path: wt, branch: `wf/${name}` });
+    } finally {
+      activeCwd = prev;
+    }
+  };
+  const mkCtx = (qaPass) => {
+    const engineer = {
+      send: async () => {
+        writeFileSync(join(activeCwd, "src/a.js"), FIXED);
+        return "fixed";
+      },
+    };
+    const agent = async (text, options) => {
+      if (options.agentBot === "qa") return { passed: qaPass, summary: qaPass ? "ok" : "fail", failures: qaPass ? [] : ["fail"] };
+      if (options.agentBot === "code-reviewer") return reviewPass;
+      throw new Error(`unexpected ${options.agentBot}`);
+    };
+    agent.create = () => engineer;
+    return {
+      agent,
+      prompt: fakePrompt,
+      shell: async (cmd) => realShellIn(activeCwd)(cmd),
+      withWorktree,
+      phase: () => {},
+      log: () => {},
+      run: { cwd: dir, runId: "native-iso-1" },
+    };
+  };
+  const okRes = await nativePipelineFlow.run(
+    { task: "custom fix", workstream: "I1", maxRounds: 1, verifyCommand: "npm test" },
+    mkCtx(true),
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.worktree.applied, true);
+  assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), FIXED);
+
+  // 重置主工作区后跑失败场景：改动应留在 worktree，不应用到主工作区
+  writeFileSync(join(dir, "src/a.js"), BUGGY);
+  const failRes = await nativePipelineFlow.run(
+    { task: "custom fix", workstream: "I1", maxRounds: 1, verifyCommand: "npm test" },
+    mkCtx(false),
+  );
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.worktree.applied, false);
+  assert.equal(readFileSync(join(dir, "src/a.js"), "utf8"), BUGGY);
 });
