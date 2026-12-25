@@ -57,9 +57,10 @@ featureFlow:
 
 | 入参 | 默认 | 说明 |
 | --- | --- | --- |
-| `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`，值必须是引擎格式 `provider/model:thinking`（如 `"deepseek/deepseek-v4-pro:high"`、`"deepseek/deepseek-flash:off"`）。A/B 实测 `feature-order-state-machine`：默认 flash engineer 2 轮 $0.043；换 `deepseek/deepseek-v4-pro:high` 1 轮通过但 $0.080（+84% 成本）；换本地 `sushi/qwen4:off` 300s 超时失败 |
+| `models` | 继承根模型 | 节点级模型：`{diagnose, research, engineer, verify, review, ui}`，值必须是引擎格式 `provider/model:thinking`（如 `"deepseek/deepseek-v4-pro:high"`、`"deepseek/deepseek-flash:off"`）。A/B 实测 `feature-order-state-machine`：默认 flash engineer 2 轮 $0.043；换 `deepseek/deepseek-v4-pro:high` 1 轮通过但 $0.080（+84% 成本）；换本地 `sushi/qwen4:off` 在默认 300s 超时下失败（prefill 慢、无 prompt cache，见 `timeoutMs` 行） |
 | `isolate` | `true` | 在 `withWorktree` 隔离 worktree 里跑整个流程，`ok` 才把改动应用回主工作区（`result.worktree = {path, branch, applied}`；失败时改动留在 worktree 不污染主线）；非 git 或工作区不干净时自动回退 in-place 并在 history 记录 |
 | `parallel` | `false` | 只读节点并行扇出：featureFlow 调研拆「代码/风险」双视角、审查拆「correctness/tests」双视角并合并。实测小任务成本 +70%（$0.020→$0.038）而耗时无改善（47s→64s），故默认关，难任务/跨模块任务再显式开 |
+| `timeoutMs` | `300000` | 单节点超时（60s~2h）；本地慢模型（如 `sushi/qwen4`）需要调大（实测 qwen4 prefill ~450 tok/s 且无 prompt cache，30k 上下文每轮约 65s+，默认 300s 会 `Agent attempt timed out`）；`nativePipelineFlow` 仍用自己的 20/10 分钟常量 |
 | `approval` | `"never"` | 流程内人工审批门（引擎 `checkpoint`）：`pre-fix`（写入前）、`final`（改动完成后应用前）、`both`、`never`。需要 UI 或有 `workflow_respond` 的会话；拒绝即返回 `ok:false`，worktree 隔离下改动不会应用回主工作区 |
 
 预算兜底：扩展注册了 `workflow` tool_call 钩子，调用方漏传 `budget` 时自动注入默认值（tokens soft 400k / hard 800k、agentLaunches soft 10 / hard 20、durationMs soft 1h / hard 2h），只作用于 `fixFlow` / `featureFlow` / `nativePipelineFlow`。
@@ -68,7 +69,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.11.0`，形如 `0.11.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.12.0`，形如 `0.12.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）

@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.11.0";
+export const WORKFLOW_VERSION = "0.12.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -115,6 +115,7 @@ export function readProjectDefaults(cwd, options = {}) {
   if (typeof raw.parallel === "boolean") defaults.parallel = raw.parallel;
   if (typeof raw.isolate === "boolean") defaults.isolate = raw.isolate;
   if (["never", "pre-fix", "final", "both"].includes(raw.approval)) defaults.approval = raw.approval;
+  if (Number.isInteger(raw.timeoutMs) && raw.timeoutMs >= 60000 && raw.timeoutMs <= 7200000) defaults.timeoutMs = raw.timeoutMs;
   if (raw.models && typeof raw.models === "object" && !Array.isArray(raw.models)) {
     const models = {};
     for (const key of ["diagnose", "research", "engineer", "verify", "review", "ui"]) {
@@ -885,12 +886,12 @@ function mergeReviewPair(a, b) {
 }
 
 /** 双视角并行审查（有引擎 parallel 且未禁用时）；否则单次完整审查。 */
-async function runReviewFanout({ agent, parallel, enabled, label, buildPrompt, model, retries = 1 }) {
+async function runReviewFanout({ agent, parallel, enabled, label, buildPrompt, model, retries = 1, timeoutMs = NODE_TIMEOUT_MS }) {
   const options = {
     label: `Review ${label}`,
     agentBot: "code-reviewer",
     outputSchema: reviewSchema,
-    timeoutMs: NODE_TIMEOUT_MS,
+    timeoutMs,
     retries,
     ...(model ? { model } : {}),
   };
@@ -1034,6 +1035,7 @@ export const fixFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
     },
     ["task"],
   ),
@@ -1094,6 +1096,7 @@ export const fixFlow = {
       const mode = input.mode ?? "auto";
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
+      const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
       const approvalMode = input.approval ?? defaults.approval ?? "never";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
@@ -1109,7 +1112,7 @@ export const fixFlow = {
         name: "engineer",
         label: "Fix engineer",
         agentBot: "fullstack-engineer",
-        timeoutMs: NODE_TIMEOUT_MS,
+        timeoutMs: nodeTimeoutMs,
         ...(engineerModel ? { model: engineerModel } : {}),
       });
 
@@ -1161,6 +1164,7 @@ export const fixFlow = {
           buildPrompt: (focus) => reviewPrompt(verify, focus),
           model: modelFor(models, "review"),
           retries: 1,
+          timeoutMs: nodeTimeoutMs,
         });
         const pathCheck = validateBlockers(review.blockers, cwd);
         checksRecord.reviewPaths =
@@ -1208,7 +1212,7 @@ export const fixFlow = {
           }
         }
         phase("fix (fast)");
-        changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: NODE_TIMEOUT_MS }));
+        changeSummary = String(await engineer.send(fixPrompt(""), { timeoutMs: nodeTimeoutMs }));
         const machine = await runMachineChecks({ cwd, baseline, baselineSkip, verifyCommand, shell, lockTests: true, lockControl: true, configBaseline });
         checksRecord = {
           changedFiles: machine.changedFiles,
@@ -1299,7 +1303,7 @@ export const fixFlow = {
           label: "Diagnose",
           agentBot: "troubleshooter",
           outputSchema: diagnoseSchema,
-          timeoutMs: NODE_TIMEOUT_MS,
+          timeoutMs: nodeTimeoutMs,
           retries: 1,
           ...(modelFor(models, "diagnose") ? { model: modelFor(models, "diagnose") } : {}),
         },
@@ -1330,7 +1334,7 @@ export const fixFlow = {
           }
         }
         phase(`fix ${round}`);
-        changeSummary = String(await engineer.send(fixPrompt(feedback), { timeoutMs: NODE_TIMEOUT_MS }));
+        changeSummary = String(await engineer.send(fixPrompt(feedback), { timeoutMs: nodeTimeoutMs }));
 
         phase(`verify ${round}`);
         lastVerify = await agent(
@@ -1363,7 +1367,7 @@ export const fixFlow = {
             label: `Verify ${round}`,
             agentBot: "qa",
             outputSchema: verifySchema,
-            timeoutMs: NODE_TIMEOUT_MS,
+            timeoutMs: nodeTimeoutMs,
             retries: 1,
             ...(modelFor(models, "verify") ? { model: modelFor(models, "verify") } : {}),
           },
@@ -1492,6 +1496,7 @@ export const featureFlow = {
       parallel: { type: "boolean" },
       isolate: { type: "boolean" },
       approval: { type: "string", enum: ["never", "pre-fix", "final", "both"] },
+      timeoutMs: { type: "integer", minimum: 60000, maximum: 7200000 },
     },
     ["task"],
   ),
@@ -1556,6 +1561,7 @@ export const featureFlow = {
       const mode = input.mode ?? "auto";
       const models = input.models ?? defaults.models ?? {};
       const fanoutEnabled = input.parallel ?? defaults.parallel ?? false;
+      const nodeTimeoutMs = input.timeoutMs ?? defaults.timeoutMs ?? NODE_TIMEOUT_MS;
       const approvalMode = input.approval ?? defaults.approval ?? "never";
       const needPreApproval = approvalMode === "pre-fix" || approvalMode === "both";
       const needFinalApproval = approvalMode === "final" || approvalMode === "both";
@@ -1592,7 +1598,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           label: "Research",
           agentBot: "researcher",
           outputSchema: researchSchema,
-          timeoutMs: NODE_TIMEOUT_MS,
+          timeoutMs: nodeTimeoutMs,
           retries: 1,
           ...(modelFor(models, "research") ? { model: modelFor(models, "research") } : {}),
         };
@@ -1621,7 +1627,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         name: "engineer",
         label: "Feature engineer",
         agentBot: "fullstack-engineer",
-        timeoutMs: NODE_TIMEOUT_MS,
+        timeoutMs: nodeTimeoutMs,
         ...(engineerModel ? { model: engineerModel } : {}),
       });
 
@@ -1703,7 +1709,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
             label: `Verify ${round}`,
             agentBot: "qa",
             outputSchema: verifySchema,
-            timeoutMs: NODE_TIMEOUT_MS,
+            timeoutMs: nodeTimeoutMs,
             retries: 1,
             ...(modelFor(models, "verify") ? { model: modelFor(models, "verify") } : {}),
           },
@@ -1752,6 +1758,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           buildPrompt: (focus) => featureReviewPrompt(focus),
           model: modelFor(models, "review"),
           retries: 1,
+          timeoutMs: nodeTimeoutMs,
         });
         const pathCheck = validateBlockers(lastReview.blockers, cwd);
         checksRecord.reviewPaths =
@@ -1793,7 +1800,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
               label: `UI ${round}`,
               agentBot: "ui-operator",
               outputSchema: uiSchema,
-              timeoutMs: NODE_TIMEOUT_MS,
+              timeoutMs: nodeTimeoutMs,
               retries: 1,
               ...(modelFor(models, "ui") ? { model: modelFor(models, "ui") } : {}),
             },

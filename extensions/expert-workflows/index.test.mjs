@@ -1440,3 +1440,39 @@ test("readProjectDefaults 读取 approval", () => {
   assert.equal(defaults.isolate, false);
   assert.equal(readProjectDefaults(projectDir({ approval: "bogus" }), { trusted: true }).approval, undefined);
 });
+
+test("timeoutMs 覆盖各节点超时（含 engineer handle create/send）", async () => {
+  const dir = makeGitRepo({ "src/a.js": "x\n" });
+  const seen = [];
+  const agent = async (text, options) => {
+    seen.push({ kind: "agent", bot: options.agentBot, timeoutMs: options.timeoutMs });
+    if (options.agentBot === "troubleshooter") return diagnose;
+    if (options.agentBot === "qa") return verifyPass;
+    if (options.agentBot === "code-reviewer") return reviewPass;
+    throw new Error(`unexpected ${options.agentBot}`);
+  };
+  agent.create = (options) => {
+    seen.push({ kind: "create", bot: options.agentBot, timeoutMs: options.timeoutMs });
+    return {
+      sends: [],
+      send: async (text, options2) => {
+        seen.push({ kind: "send", timeoutMs: options2?.timeoutMs });
+        return "done";
+      },
+    };
+  };
+  const shellOk = async (cmd) => ({ exitCode: String(cmd).includes("pi-wf-revert-") ? 1 : 0, stdout: "ok", stderr: "" });
+  await fixFlow.run(
+    { task: "x", verifyCommand: "npm test", maxRounds: 1, mode: "full", timeoutMs: 900000 },
+    { agent, prompt: fakePrompt, shell: shellOk, phase: () => {}, log: () => {}, run: { cwd: dir } },
+  );
+  assert.equal(seen.find((s) => s.kind === "agent" && s.bot === "troubleshooter").timeoutMs, 900000);
+  assert.equal(seen.find((s) => s.kind === "create").timeoutMs, 900000);
+  assert.equal(seen.find((s) => s.kind === "send").timeoutMs, 900000);
+});
+
+test("readProjectDefaults 读取 timeoutMs 并过滤越界值", () => {
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1200000 }), { trusted: true }).timeoutMs, 1200000);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 1000 }), { trusted: true }).timeoutMs, undefined);
+  assert.equal(readProjectDefaults(projectDir({ timeoutMs: 99999999 }), { trusted: true }).timeoutMs, undefined);
+});
