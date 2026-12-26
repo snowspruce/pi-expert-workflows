@@ -1,2 +1,5 @@
 node_modules/
 evals/runs/.partial-*.json
+
+# local eval run artifacts (generated, not part of the baseline)
+evals/runs/
