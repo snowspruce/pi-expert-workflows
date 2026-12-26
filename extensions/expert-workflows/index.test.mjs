@@ -196,8 +196,9 @@ test("fixFlow：审查 blocker 触发回退；轮次耗尽返回 ok=false", asyn
   assert.equal(result.rounds, 2);
   assert.equal(engineer.sends.length, 2);
   assert.match(engineer.sends[1], /a\/b\.js:1/);
-  assert.equal(result.history.length, 2);
+  assert.equal(result.history.length, 3);
   assert.match(result.history[0], /review failed/);
+  assert.match(result.history[2], /no-progress/);
   assert.match(result.checks.reviewPaths, /^ok\(1\/1\)$/);
 });
 
@@ -2442,4 +2443,55 @@ test("0.23.1: 所有保存脚本通过引擎 preflight 静态校验", () => {
     const source = readFileSync(join(dir, file), "utf8");
     assert.doesNotThrow(() => preflight(source, caps), `${file} should pass engine preflight`);
   }
+});
+
+test("0.24: fix-until-green 门禁输出连续一致时 no-progress 提前停止", async () => {
+  let shellCount = 0;
+  const agentCalls = [];
+  const result = await runSavedWorkflow(
+    "fix-until-green.js",
+    { task: "修 bug", verifyCommand: "npm test", maxIterations: 5 },
+    {
+      agent: async (_text, opts) => { agentCalls.push(opts.label); return "ok"; },
+      shell: async () => { shellCount += 1; return { exitCode: 1, stdout: "same failure", stderr: "" }; },
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.stopped, "no-progress");
+  assert.equal(result.rounds, 2);
+  assert.equal(shellCount, 2);
+  assert.equal(agentCalls.length, 2);
+});
+
+test("0.24: batch-migrate 支持 review 独立审查阶段；fix-until-green 支持 reviewBot", async () => {
+  const labels = [];
+  const pipeline = async (op, items, stages) => {
+    const out = {};
+    for (const [key, item] of Object.entries(items)) out[key] = await stages.migrate(item);
+    return out;
+  };
+  const agent = async (_text, opts) => {
+    labels.push(`${opts.label}:${opts.agentBot ?? "default"}`);
+    return "done";
+  };
+  const result = await runSavedWorkflow(
+    "batch-migrate.js",
+    { items: ["a.ts"], instruction: "迁移", verifyCommand: "npm test", review: true, reviewBot: "code-reviewer" },
+    { pipeline, agent, shell: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+  );
+  assert.equal(result.ok, true);
+  assert.match(result.review, /done/);
+  assert.ok(labels.includes("Review:code-reviewer"), `labels=${labels.join(",")}`);
+
+  const loopLabels = [];
+  const loopResult = await runSavedWorkflow(
+    "fix-until-green.js",
+    { task: "修复", verifyCommand: "npm test", maxIterations: 2, reviewBot: "code-reviewer" },
+    {
+      agent: async (_text, opts) => { loopLabels.push(`${opts.label}:${opts.agentBot ?? "default"}`); return "done"; },
+      shell: async () => ({ exitCode: 0, stdout: "ok", stderr: "" }),
+    },
+  );
+  assert.equal(loopResult.ok, true);
+  assert.ok(loopLabels.includes("Review:code-reviewer"), `labels=${loopLabels.join(",")}`);
 });

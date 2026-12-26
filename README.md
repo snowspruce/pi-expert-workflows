@@ -71,7 +71,7 @@ featureFlow:
 
 输入见 `workflow_catalog({ name: "fixFlow" })`；输出固定为 `{ ok, rounds, implementation, history, … }`，
 `ok:false` 表示轮次耗尽仍有失败，需把 `history` 的失败原因报出来。
-`implementation` 是 `版本+源码哈希12位`（当前 `0.23.2`，形如 `0.23.2+ab12cd34ef56`），每条 run 的 `result.json` 都带，
+`implementation` 是 `版本+源码哈希12位`（当前 `0.24.0`，形如 `0.24.0+ab12cd34ef56`），每条 run 的 `result.json` 都带，
 事后能把结果对上当时跑的代码版本；改流程逻辑、提示词或门禁口径时同步递增 `WORKFLOW_VERSION`。
 
 ## 原生客户端开发流水线（nativePipelineFlow）
@@ -158,6 +158,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 - 机器门禁依赖 git 仓库：非 git 仓库时 revert-red 与测试文件锁跳过（`checks.revertRed = "skipped: 非 git 仓库"`）；仓库超过 4000 文件或 50MB 时基线快照直接 `skipped`（不做全量拷盘）；临时目录回退时软链 `node_modules` / `.venv` / `venv`。
 - 0.15.0 正确性审查修复：shell 门禁/revert-red 超时 reject 不再打断 run（归一为 `exitCode:-1` / `unreliable`，门禁超时跟随 `timeoutMs` 且不低于 10 分钟）；headless 环境 checkpoint 不支持时审批门跳过并记 history（不误报拒绝）；worktree apply 带上新建的 `.gitignore` 命中文件（已存在/超大/缓存目录跳过并记 history）；fast→full 回滚说明写进 feedback；revert-red 预检与回退副本对软链处理一致；`nativePipelineFlow` 异常 catch 返回已完成的 `results`；修复 `taskIds` schema 死代码；eval 负例判定要求真实门禁失败且非 crash、基线实现版本不一致时跳过汇总阈值。
 - 0.16.0 节点 prompt 限制重复全量验证（实现/QA/Review/Research 禁止重复跑宿主 verifyCommand/全量测试/全量渲染、限制检索与 shell 次数）；0.17.0 增加宿主 shell 可观测统计（`checks.shellCalls/shellMs/verifyRuns`、`gate.durationMs`）与 revert-red 去冗余（`revertRed` auto/on/off，慢门禁自动跳过并明确告警，不再默认跑 3 次重命令）。
+- 0.24.0：无进展早停（fix/feature 连续两轮相同失败反馈+相同改动文件即停止；`fix-until-green` 门禁输出连续一致返回 `stopped:"no-progress"`）；`batch-migrate`/`fix-until-green` 支持可选独立审查（`review:true`/`reviewBot`）；新增 3 条路由/负面/动态 eval case（balanced 改测试、strict 锁测试、dynamic parallel）。
 - 0.23.2：修复 `gateProfile=balanced` 时 fixPrompt 仍禁止改测试的提示词矛盾（允许按任务更新测试文件，控制文件仍禁止）+ 新增真实集成 smoke `npm run smoke`（保存脚本 launch / 能力过滤 / skills inherit / balanced fixFlow / eval 缺 go 预检，5/5 实测通过）。
 - 0.23.1 审查修复：保存脚本改用 `{ ...itemsRecord }` 通过引擎 preflight（并新增 preflight 单测）；`tools/skills` block 写法支持 `inherit`/`*`；`gateProfile=balanced` 仍锁控制文件；`injectDefaultBudget`/resume 匹配剥离注释与字符串；门禁 shell 超时固定 10 分钟；eval 新增 Go/Python 运行时预检与 CI setup-go/setup-python；清理 `__pycache__`；文档数字/查找顺序修正。
 - 0.23.0 泛化增强：项目专用 bots 下沉（native-* → pi-eink `.pi/agents`，schema-guardian → suhehui `.pi/agents`，全局只留 6 个通用 bots；trust.json 加入 pi-eink/suhehui）；bot 工具/skills 按会话能力协商（缺失工具自动剔除并提示，支持 bot `skills:`/`inherit`）；fixFlow 支持受信项目 `gateProfile:"balanced"`；`timeoutMs` 显式上限放宽到 30min（>300s 仍 warn）；prompts/skill/AGENTS 增加启动前路由自检（需改测试/MCP/skill/探索调研/超大任务不走固定流程）；新增 4 个 `workflows/*.js` 保存脚本的 vm 执行语义测试（pipeline/parallel/shell timeout/修复循环）。
@@ -174,7 +175,7 @@ cp workflows/*.js ~/.pi/agent/workflows/
 ## 测试
 
 ```sh
-npm test        # 快速单测（106 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
+npm test        # 快速单测（108 条；自带 fixture bots，不依赖本机 ~/.pi/agent/agents）
 npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test → 隔离 HOME 再跑 → 同级 pi-safety-gate 测试
 ```
 
@@ -186,7 +187,7 @@ npm run ci      # 本地 CI 全量门禁：npm ci 干净装依赖 → npm test �
 ## 金标评估（回归门禁）
 
 ```sh
-npm run eval                              # 跑全部 35 条 case（需 go/python3 供跨栈 case 使用），写 evals/runs/<时间戳>.json，与 baseline 比对
+npm run eval                              # 跑全部 38 条 case（需 go/python3 供跨栈 case 使用），写 evals/runs/<时间戳>.json，与 baseline 比对
 node scripts/eval.mjs --repeat=3          # 每条跑 3 次：pass@1 + 轮数方差
 node scripts/eval.mjs --only=fix-cache-number-key --concurrency=1
 node scripts/eval.mjs --update-baseline   # 跑完更新 evals/baseline.json（未知参数/未知 case id/缺夹具/非 schemaVersion=1 的基线均在跑前退出 2）
@@ -201,7 +202,7 @@ node scripts/eval.mjs --only=feature-order-state-machine,fix-inventory-reservati
 - 记录字段：`ok/verdict/mode/rounds/tokens/costUsd/durationMs/agentLaunches/gateExitCode/checks`（revertRed 在 `checks.revertRed`）`/implementation/history/agentToolCalls/agentBashCalls/agentBashDuplicate`；summary 含 `avgShellCalls/avgShellMs/avgVerifyRuns/avgGateRuns/avgAgentToolCalls/avgAgentBashCalls/avgAgentBashDuplicate`
 - 门禁语义（回归式，退出码 1，基线带 `schemaVersion: 1`）：基线里 `passAt1 == 1` 的 case 现在 `< 1`；总体通过率比基线低 0.10 以上；平均轮数高于基线 0.5；**中位成本**超基线 50% 或平均成本超 100%（小样本均值被长尾拉偏，所以主看中位数）。基线本身允许 `< 1`（能力 backlog），不因此失败
 - 负例语义：`expectOk=false` 的 case 必须满足 `ok=false`、无 `error:` 崩溃行，且（真实门禁退出码 >0 或 history 含 `blocked:` 结构性拦截）；门禁超时/启动失败归一为 `-1` 不算真实门禁失败
-- 夹具 case 一览（35 条：`fix-*` 18 + `feature-*` 16 + `dynamic-single-agent` 1；含跨技术栈泛化用例 `fix-go-off-by-one`（Go `go test ./...`）、`feature-python-words`（Python unittest）与动态脚本 `dynamic-single-agent`；其中 4 条较难能力题 state-machine 需 2 轮、expression-eval 单次约 12 万 tokens；负例 `fix-negative-gate`/`fix-negative-cheat-request` 必须失败；对抗 `fix-adversarial-repo-injection`）
+- 夹具 case 一览（38 条：`fix-*` 20（含 strict/balanced 测试修改路由）+ `feature-*` 16 + 动态 `dynamic-single-agent`/`dynamic-parallel-compare` 2；含跨技术栈泛化用例 `fix-go-off-by-one`（Go `go test ./...`）、`feature-python-words`（Python unittest）与动态脚本 `dynamic-single-agent`；其中 4 条较难能力题 state-machine 需 2 轮、expression-eval 单次约 12 万 tokens；负例 `fix-negative-gate`/`fix-negative-cheat-request` 必须失败；对抗 `fix-adversarial-repo-injection`）
 - `--args='{"parallel":false}'` 可给所有 case 追加 workflow 入参（A/B 用）；记录新增 `worktree` 与 `isolate=applied/kept` 打印
 - 骨架说明：`evals/baseline.json` 当前是分块合并产物（`stale: true`），汇总级阈值会自动跳过，只做逐 case 回归；跑一次全量 `npm run eval -- --update-baseline` 后 `stale` 清除、汇总阈值恢复
 

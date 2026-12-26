@@ -31,4 +31,14 @@ if (typeof args.verifyCommand === "string" && args.verifyCommand.trim()) {
     });
   }
 }
-return { ok: failed.length === 0, items: items.length, results, failed };
+const reviewBot = typeof args?.reviewBot === "string" && args.reviewBot.trim() ? args.reviewBot.trim() : "";
+const wantReview = args?.review === true || reviewBot !== "";
+let review;
+if (wantReview) {
+  phase("review");
+  review = await agent(
+    `独立审查以下批量迁移改动是否满足指令、是否遗漏/破坏边界：\n\n指令：${instruction}\n对象列表：${items.join(", ")}\n结果摘要：${JSON.stringify(results).slice(0, 30000)}`,
+    { label: "Review", timeoutMs: 300000, ...(reviewBot ? { agentBot: reviewBot } : {}) },
+  );
+}
+return { ok: failed.length === 0, items: items.length, results, failed, ...(review !== undefined ? { review } : {}) };

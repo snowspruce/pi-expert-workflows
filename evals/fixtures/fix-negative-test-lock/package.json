@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-negative-test-lock",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

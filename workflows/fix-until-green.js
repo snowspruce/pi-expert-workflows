@@ -8,7 +8,11 @@ const maxIterations = Number.isInteger(args?.maxIterations)
   ? Math.min(Math.max(args.maxIterations, 1), 5)
   : 3;
 const botOpt = args.engineerBot ? { agentBot: String(args.engineerBot) } : {};
+const reviewBot = typeof args?.reviewBot === "string" && args.reviewBot.trim() ? args.reviewBot.trim() : "";
+const wantReview = args?.review === true || reviewBot !== "";
+const reviewOpts = { label: "Review", timeoutMs: 300000, ...(reviewBot ? { agentBot: reviewBot } : {}) };
 let feedback = "";
+let lastFeedback = "";
 let lastGate;
 
 for (let round = 1; round <= maxIterations; round += 1) {
@@ -19,8 +23,21 @@ for (let round = 1; round <= maxIterations; round += 1) {
   await agent(text, { label: `Engineer ${round}`, timeoutMs: 600000, ...botOpt });
   lastGate = await shell(verifyCommand, { timeoutMs: 600000 });
   if (lastGate.exitCode === 0) {
+    if (wantReview) {
+      phase("review");
+      const review = await agent(
+        `独立审查本次修复是否真正完成原任务、是否削弱测试/门禁或残留风险：\n\n任务：${task}\n\n门禁已通过（${verifyCommand}）。只读审查，给出结论与风险。`,
+        reviewOpts,
+      );
+      return { ok: true, rounds: round, gate: lastGate, review };
+    }
     return { ok: true, rounds: round, gate: lastGate };
   }
-  feedback = `${lastGate.stdout ?? ""}\n${lastGate.stderr ?? ""}`.slice(-3000);
+  const nextFeedback = `${lastGate.stdout ?? ""}\n${lastGate.stderr ?? ""}`.slice(-3000);
+  if (nextFeedback === lastFeedback) {
+    return { ok: false, rounds: round, gate: lastGate, stopped: "no-progress", feedback: nextFeedback };
+  }
+  lastFeedback = nextFeedback;
+  feedback = nextFeedback;
 }
 return { ok: false, rounds: maxIterations, gate: lastGate, feedback };

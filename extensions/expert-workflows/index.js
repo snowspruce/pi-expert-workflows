@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { registerWorkflowExtension } from "pi-extensible-workflows";
 
 /** 流程实现版本；每次改动流程逻辑、提示词或门禁口径都要递增。 */
-export const WORKFLOW_VERSION = "0.23.2";
+export const WORKFLOW_VERSION = "0.24.0";
 
 /** 版本 + 源码哈希：写进每条 run 的 result，事后能对上具体代码。 */
 export const IMPLEMENTATION = `${WORKFLOW_VERSION}+${createHash("sha256")
@@ -1787,7 +1787,21 @@ export const fixFlow = {
       }
       log(`诊断完成：${clip(diagnose.rootCause, 300)}`);
 
+      let roundsDone = 0;
+      let lastFailureSig = "";
+      const repeatedFailure = (round, feedbackText) => {
+        const sig = `${feedbackText}\n#${[...(checksRecord.changedFiles ?? [])].sort().join(",")}`;
+        if (sig === lastFailureSig) {
+          history.push(`round ${round}: no-progress（连续两轮失败反馈与改动文件一致，提前停止）`);
+          log(`第 ${round} 轮重复失败且无改动，提前停止`);
+          return true;
+        }
+        lastFailureSig = sig;
+        return false;
+      };
+
       for (let round = 1; round <= maxRounds; round += 1) {
+        roundsDone = round;
         if (round === 1 && needPreApproval && !preApprovalDone) {
           preApprovalDone = true;
           const okPre = await approvalGate({
@@ -1867,6 +1881,7 @@ export const fixFlow = {
           feedback = buildFeedback(lastVerify, machine, undefined);
           history.push(`round ${round}: verify failed — ${clip(feedback, 500)}`);
           log(`第 ${round} 轮验证未通过`);
+          if (repeatedFailure(round, feedback)) break;
           continue;
         }
 
@@ -1876,6 +1891,7 @@ export const fixFlow = {
           feedback = review.feedbackText;
           history.push(`round ${round}: review failed — ${clip(feedback, 500)}`);
           log(`第 ${round} 轮审查未通过`);
+          if (repeatedFailure(round, feedback)) break;
           continue;
         }
         if (needFinalApproval) {
@@ -1929,7 +1945,7 @@ export const fixFlow = {
       return {
         ok: false,
         mode: "full",
-        rounds: maxRounds,
+        rounds: roundsDone,
         rootCause,
         ...(changeSummary ? { changeSummary } : {}),
         ...(lastVerify ? { verify: lastVerify } : {}),
@@ -2173,7 +2189,21 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
         ...(engineerModel ? { model: engineerModel } : {}),
       });
 
+      let roundsDone = 0;
+      let lastFailureSig = "";
+      const repeatedFailure = (round, feedbackText) => {
+        const sig = `${feedbackText}\n#${[...(checksRecord.changedFiles ?? [])].sort().join(",")}`;
+        if (sig === lastFailureSig) {
+          history.push(`round ${round}: no-progress（连续两轮失败反馈与改动文件一致，提前停止）`);
+          log(`第 ${round} 轮重复失败且无改动，提前停止`);
+          return true;
+        }
+        lastFailureSig = sig;
+        return false;
+      };
+
       for (let round = 1; round <= maxRounds; round += 1) {
+        roundsDone = round;
         if (round === 1 && needPreApproval && !preApprovalDone) {
           preApprovalDone = true;
           const okPre = await approvalGate({
@@ -2279,6 +2309,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           feedback = buildFeedback(lastVerify, machine, undefined);
           history.push(`round ${round}: verify failed — ${clip(feedback, 500)}`);
           log(`第 ${round} 轮验证未通过`);
+          if (repeatedFailure(round, feedback)) break;
           continue;
         }
 
@@ -2326,6 +2357,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
           feedback = lines.filter(Boolean).join("\n");
           history.push(`round ${round}: review failed — ${clip(feedback, 500)}`);
           log(`第 ${round} 轮审查未通过`);
+          if (repeatedFailure(round, feedback)) break;
           continue;
         }
 
@@ -2361,6 +2393,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
             feedback = `UI 验证未通过：${lastUi.summary}\n${(lastUi.issues ?? []).map((issue) => `- ${issue}`).join("\n")}`;
             history.push(`round ${round}: ui failed — ${clip(feedback, 500)}`);
             log(`第 ${round} 轮 UI 验证未通过`);
+            if (repeatedFailure(round, feedback)) break;
             continue;
           }
         }
@@ -2419,7 +2452,7 @@ ${input.task}${extra}${focus ? `\n\n本次视角：${focus}` : ""}
       return {
         ok: false,
         mode: reportedMode,
-        rounds: maxRounds,
+        rounds: roundsDone,
         ...(changeSummary ? { changeSummary } : {}),
         ...(research ? { research } : {}),
         ...(lastVerify ? { verify: lastVerify } : {}),

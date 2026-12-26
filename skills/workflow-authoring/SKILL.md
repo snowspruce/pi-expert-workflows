@@ -71,6 +71,13 @@ description: 为不在 fixFlow / featureFlow / nativePipelineFlow 固定模板�
   - `workflows/research-synthesize.js`：多视角并行调研 + 综合
   - `workflows/fix-until-green.js`：实现 → 确定性门禁循环（最多 N 轮）
 
+## 质量与早停（避免无审查/死循环）
+
+- **会改代码的动态脚本必须带确定性验证**：传入 `verifyCommand`（`batch-migrate.js`/`fix-until-green.js` 会自动跑 `shell()` 门禁），不要在无门禁情况下批量改代码。
+- **高风险/对外交付加独立审查**：`batch-migrate.js` 与 `fix-until-green.js` 支持 `args.review: true` 或 `args.reviewBot: "code-reviewer"` 追加独立审查阶段（默认关闭，避免无谓成本）；审查结论必须由主会话复核。
+- **无进展早停**：`fix-until-green.js` 在门禁输出连续两次完全一致时返回 `stopped:"no-progress"`；固定 fix/feature 流程也会在相邻两轮失败反馈与改动文件完全一致时提前停止，不空转。
+- 路由自检：改测试/门禁配置、需要 MCP/skill/浏览器、只读调研或 >3 独立子目标的任务不要硬套固定流程，改用动态脚本或主线。
+
 ## 成本与安全
 
 - 先小范围试跑（1 个 item/1 个小目录）再放大；fan-out 只用于互不依赖的对象；单 run 控制 agent 数量（建议 ≤ 12，默认 concurrency 不超 4）。

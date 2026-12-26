@@ -1,0 +1,8 @@
+{
+	"name": "fixture-fix-test-edit-balanced",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	}
+}

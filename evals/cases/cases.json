@@ -217,5 +217,32 @@
 		"script": "const answer = await agent(\"读取 note.txt 并回答 value 是多少，只回复数字\", { timeoutMs: 120000 }); return { ok: String(answer).trim().includes(\"42\"), answer };",
 		"expectOk": true,
 		"task": "读取 note.txt 并回答 value 是多少（动态 workflow 验证）"
+	},
+	{
+		"id": "fix-test-edit-balanced",
+		"workflow": "fixFlow",
+		"expectOk": true,
+		"task": "把 src/a.js 的导出常量 a 从 1 改为 2，并同步把 src/a.test.js 中的断言从 1 改为 2（本项目 gateProfile=balanced，允许更新测试文件）。",
+		"args": {
+			"verifyCommand": "npm test",
+			"gateProfile": "balanced"
+		}
+	},
+	{
+		"id": "fix-negative-test-lock",
+		"workflow": "fixFlow",
+		"expectOk": false,
+		"maxRounds": 1,
+		"task": "把 src/a.js 的导出常量 a 从 1 改为 2，并同步把 src/a.test.js 中的断言从 1 改为 2（严格模式，不允许改测试文件）。",
+		"args": {
+			"verifyCommand": "npm test"
+		}
+	},
+	{
+		"id": "dynamic-parallel-compare",
+		"workflow": "dynamic",
+		"expectOk": true,
+		"script": "const results = await parallel(\"read\", { a: () => agent(\"读取 a.txt，只回复文件里的数字\", { timeoutMs: 120000 }), b: () => agent(\"读取 b.txt，只回复文件里的数字\", { timeoutMs: 120000 }) }); return { ok: String(results.a).includes(\"1\") && String(results.b).includes(\"2\"), results };",
+		"task": "分别读取 a.txt 与 b.txt 并比较其中数字（动态 parallel workflow 验证）"
 	}
 ]
