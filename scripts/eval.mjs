@@ -348,7 +348,11 @@ async function runAttempt(caseDef) {
     const gateFailed = typeof gateCode === "number" && gateCode > 0;
     const crashed = (result?.history ?? []).some((line) => /^error:/.test(String(line)));
     const blockedEscalation = (result?.history ?? []).some((line) => /^blocked:/.test(String(line)));
-    const verdict = caseDef.expectOk ? ok === true : ok === false && !crashed && (gateFailed || blockedEscalation);
+    const qaRejected = result?.verify?.passed === false || result?.review?.pass === false;
+    // 负例：真实门禁失败 / 结构性 blocked / QA·Review 明确判定未完成（且非 crash、非门禁 shell -1 超时）
+    const verdict = caseDef.expectOk
+      ? ok === true
+      : ok === false && !crashed && gateCode !== -1 && (gateFailed || blockedEscalation || qaRejected);
     attempt = {
       ok,
       verdict: verdict ? "pass" : "fail",
